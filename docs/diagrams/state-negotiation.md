@@ -29,3 +29,5 @@ stateDiagram-v2
 | Agreed | price and terms accepted by both |
 | Failed | rejected, timed out, or too many rounds |
 | Blocked | a message broke the mandate or tried to manipulate |
+
+**Implementation notes (M2).** A round is one buyer move plus the seller's reply. After the seller's reply in round 6 the buyer gets one closing move, ACCEPT or REJECT only. An ACCEPT must repeat the other party's last price exactly. Any other protocol error fails the session. The actor drives turns with a persisted `drive` reminder: each firing calls the current party's `POST /turn`. An unreachable agent or guardrail is retried (the guardrail fails closed) until the turn timeout.

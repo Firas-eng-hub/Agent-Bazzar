@@ -40,3 +40,11 @@ def test_floor_prices_never_leak(client: TestClient) -> None:
         text = client.get(path).text
         assert "floor" not in text.lower()
         assert not [f for f in floors if f in text], path
+
+
+def test_internal_pricing_only_for_own_shop(client: TestClient) -> None:
+    r = client.get("/internal/pricing/tz-t14", params={"shopId": "techzone"})
+    assert r.status_code == 200
+    assert r.json()["floorPrice"]["amount"] == "1250.000"
+    assert client.get("/internal/pricing/tz-t14", params={"shopId": "medina"}).status_code == 404
+    assert client.get("/internal/pricing/tz-t14").status_code == 422

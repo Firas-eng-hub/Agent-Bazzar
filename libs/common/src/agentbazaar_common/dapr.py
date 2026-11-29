@@ -35,10 +35,35 @@ class DaprInvoker:
         params: dict[str, str] | None = None,
     ) -> Any:
         path = f"/v1.0/invoke/{app_id}/method/{method.lstrip('/')}"
-        resp = await self._client.request(http_method, path, json=json, params=params)
+        try:
+            resp = await self._client.request(http_method, path, json=json, params=params)
+        except httpx.TimeoutException as e:
+            raise DaprInvokeError(504, type(e).__name__) from e
+        except httpx.HTTPError as e:
+            raise DaprInvokeError(503, type(e).__name__) from e
         if resp.status_code >= 400:
             raise DaprInvokeError(resp.status_code, resp.text)
         return resp.json()
+
+    async def publish(self, pubsub: str, topic: str, data: Any) -> None:
+        """Publish a CloudEvent (Dapr wraps the JSON body) on a pub/sub topic."""
+        resp = await self._client.post(f"/v1.0/publish/{pubsub}/{topic}", json=data)
+        if resp.status_code >= 400:
+            raise DaprInvokeError(resp.status_code, resp.text)
+
+    async def get_state(self, store: str, key: str) -> Any:
+        """Value of a plain (non-actor) state key, or None."""
+        resp = await self._client.get(f"/v1.0/state/{store}/{key}")
+        if resp.status_code == 204 or not resp.content:
+            return None
+        if resp.status_code >= 400:
+            raise DaprInvokeError(resp.status_code, resp.text)
+        return resp.json()
+
+    async def save_state(self, store: str, key: str, value: Any) -> None:
+        resp = await self._client.post(f"/v1.0/state/{store}", json=[{"key": key, "value": value}])
+        if resp.status_code >= 400:
+            raise DaprInvokeError(resp.status_code, resp.text)
 
     async def aclose(self) -> None:
         await self._client.aclose()

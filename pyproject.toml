@@ -1,6 +1,11 @@
 # uv workspace root (virtual): one lockfile for all Python services.
 [tool.uv.workspace]
-members = ["libs/common", "services/gateway", "services/wallet-service", "services/catalog-service"]
+members = ["libs/common", "services/gateway", "services/wallet-service", "services/catalog-service",
+    "services/guardrail-service",
+    "services/negotiation-service",
+    "services/seller-agent",
+    "services/buyer-agent",
+]
 
 [dependency-groups]
 dev = ["ruff>=0.8"]

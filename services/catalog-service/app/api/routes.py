@@ -2,7 +2,8 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Annotated, cast
 
-from agentbazaar_common.catalog import AgentCard, ListingOut, ShopOut
+from agentbazaar_common.base import Money
+from agentbazaar_common.catalog import AgentCard, ListingOut, ListingPricing, ShopOut
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.adapters.db import Database
@@ -55,3 +56,20 @@ async def agent_registry(repo: Repo, category: str | None = None) -> list[AgentC
     categories = await repo.categories_by_shop()
     cards = [agent_card(s, categories.get(s.id, set())) for s in await repo.shops()]
     return [c for c in cards if category is None or category in c.categories]
+
+
+@router.get("/internal/pricing/{listing_id}")
+async def listing_pricing(
+    listing_id: str, repo: Repo, shop_id: Annotated[str, Query(alias="shopId")]
+) -> ListingPricing:
+    """Floor price for the shop's own seller agent. Another shop gets the same 404 as a
+    missing listing, so it can't even learn which ids exist."""
+    listing = await repo.listing(listing_id)
+    if listing is None or listing.shop_id != shop_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown listing")
+    return ListingPricing(
+        listing_id=listing.id,
+        shop_id=listing.shop_id,
+        list_price=Money(amount=listing.list_price),
+        floor_price=Money(amount=listing.floor_price),
+    )

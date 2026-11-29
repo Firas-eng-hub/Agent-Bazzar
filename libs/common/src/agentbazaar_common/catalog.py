@@ -24,6 +24,18 @@ class ListingOut(CamelModel):
     stock: int = Field(ge=0)
 
 
+class ListingPricing(CamelModel):
+    """INTERNAL: only for the seller agent of the listing's own shop (Dapr ACL in M4).
+
+    Never forwarded by the gateway, never put in events, logs or LLM prompts.
+    """
+
+    listing_id: str
+    shop_id: str
+    list_price: Money
+    floor_price: Money
+
+
 class AgentCard(CamelModel):
     """A2A-style card for a seller agent (ARCHITECTURE section 5)."""
 

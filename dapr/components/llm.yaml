@@ -1,0 +1,25 @@
+# LLM for the agents' display text, via the Dapr Conversation API.
+# Groq speaks the OpenAI API, so the openai component points at Groq's endpoint.
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: llm
+spec:
+  type: conversation.openai
+  version: v1
+  metadata:
+    - name: key
+      secretKeyRef:
+        name: API_KEY  # the store's GROQ_ prefix is stripped: env GROQ_API_KEY
+        key: API_KEY
+    - name: model
+      value: openai/gpt-oss-20b
+    - name: endpoint
+      value: https://api.groq.com/openai/v1
+auth:
+  secretStore: secretstore
+scopes:  # only the agents talk to the LLM
+  - buyer-agent
+  - seller-techzone
+  - seller-medina
+  - seller-premium

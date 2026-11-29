@@ -1,0 +1,47 @@
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from agentbazaar_common.dapr import DaprInvoker
+from fastapi import FastAPI
+
+from app.adapters.catalog import PricingClient
+from app.api.routes import Talker, router
+from app.config import Settings
+from app.domain.text import profile
+
+
+def create_app(settings: Settings | None = None, talker: Talker | None = None) -> FastAPI:
+    """talker: inject a fake in tests; by default a Dapr Agents agent is built when the LLM
+    is enabled."""
+    cfg = settings or Settings()  # type: ignore[call-arg]  # values come from env
+    logging.basicConfig(level=logging.INFO)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        dapr = DaprInvoker()
+        app.state.settings = cfg
+        app.state.pricing = PricingClient(dapr, cfg.catalog_app_id, cfg.shop_id)
+        agent = None
+        if talker is None and cfg.llm_enabled:
+            from agentbazaar_common.talker import AgentTalker  # heavy import: only when used
+
+            role, goal, instructions = profile(cfg.shop_name, cfg.persona)
+            agent = AgentTalker(
+                name=f"seller-{cfg.shop_id}",
+                role=role,
+                goal=goal,
+                instructions=instructions,
+                llm_component=cfg.llm_component,
+                timeout_seconds=cfg.llm_timeout_seconds,
+            )
+            agent.start()
+        app.state.talker = talker or agent
+        yield
+        if agent is not None:
+            agent.stop()
+        await dapr.aclose()
+
+    app = FastAPI(title=f"seller-agent ({cfg.shop_id})", lifespan=lifespan)
+    app.include_router(router)
+    return app
