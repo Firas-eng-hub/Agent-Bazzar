@@ -36,9 +36,13 @@ cp .env.example .env                        # then put your Groq key in GROQ_API
 
 ### 1. Start everything
 ```bash
+scripts/dev-up.sh     # loads .env, starts Postgres + Mailpit, then dapr run -f . (Ctrl-C stops the apps)
+```
+It does the same as these three commands, which you can still run by hand:
+```bash
 docker compose -f docker-compose.dev.yml up -d   # Postgres :5433 + Mailpit :8025
-set -a; . ./.env; set +a                         # export GROQ_API_KEY (the llm component reads it)
-dapr run -f .                                    # 9 apps + 9 sidecars from dapr.yaml (Ctrl-C stops them)
+set -a; . ./.env; set +a                         # export GROQ_API_KEY: daprd reads it from its environment
+dapr run -f .                                    # 9 apps + 9 sidecars from dapr.yaml
 ```
 In a second terminal:
 ```bash
@@ -97,16 +101,21 @@ docker compose -f docker-compose.dev.yml down    # Postgres + Mailpit (data kept
 
 ### Troubleshooting
 - **An app says "address already in use"**: an old stack is still running. `dapr stop -f .`, then check `ss -ltn | grep -E ':(80|35)[0-9]{2}'`.
-- **daprd exits with "missing the OpenAI API key"**: `GROQ_API_KEY` was not exported in the shell that ran `dapr run`.
+- **daprd exits with "missing the OpenAI API key"**: `GROQ_API_KEY` was not exported in the shell that ran `dapr run`. Use `scripts/dev-up.sh`, which loads `.env` for you.
 - **Agent messages look like templates** ("I can offer 1117 TND for the …"): the LLM was unavailable or rate limited, and the agents fell back as designed. Groq's free tier allows 8,000 tokens per minute (~15 agent turns), so several negotiations in parallel hit the limit. The Dapr Agents workflow retries first; the deal still completes.
 - **Images:** `docker build -f services/<name>/Dockerfile -t agentbazaar/<name> .` from this folder. Agent images are ~850 MB (Dapr Agents brings many LLM SDKs); the others are ~265 MB.
 
 ## Layout
 - `libs/common/`: shared Pydantic schemas (money, catalog, wallet, negotiation message, mandate, session, guardrail, events), Dapr helpers (invoke, publish, state) and, with the `agents` extra, `talker.py` (the Dapr Agents wrapper)
-- `scripts/`: `test-all.sh` (all checks), `smoke.sh` (end-to-end negotiation)
+- `scripts/`: `dev-up.sh` (start everything), `test-all.sh` (all checks), `smoke.sh` (end-to-end negotiation)
 - `services/<name>/app/`: `main.py` (wiring) · `api/` · `domain/` (pure logic) · `adapters/` (DB, Dapr) · `config.py`
 - `services/web/`: React + Vite UI (login, laptops, live negotiation cards)
 - `dapr/`: sidecar config and components (pubsub, statestore, llm, secretstore)
 - `deploy/compose/`: dev Postgres init (one DB and role per service)
 
 Money is `Decimal` with 3 decimals (1 TND = 1000 millimes) and travels as a JSON string (`"1350.000"`).
+set -a; . ./.env; set +a; dapr run -f .     # start all 9 services (agents take ~15 s)
+cd services/web && npm run dev              # UI: http://localhost:5173  (buyer@agentbazaar.local / demo1234)
+scripts/smoke.sh md-840g8 1500              # one end-to-end negotiation in the terminal
+scripts/test-all.sh                         # lint + every test suite + type checks
+dapr stop -f .                              # stop
