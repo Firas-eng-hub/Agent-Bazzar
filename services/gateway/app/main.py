@@ -1,0 +1,37 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from agentbazaar_common.dapr import DaprInvokeError, DaprInvoker
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app.adapters.backends import CatalogClient, WalletClient
+from app.api.routes import router
+from app.config import Settings
+
+PASSTHROUGH = {400, 404, 409, 422}
+
+
+async def _upstream_error(_: Request, exc: Exception) -> JSONResponse:
+    """Forward client errors from backends as-is; anything else is a 502."""
+    assert isinstance(exc, DaprInvokeError)
+    code = exc.status_code if exc.status_code in PASSTHROUGH else 502
+    return JSONResponse({"detail": "upstream error"}, status_code=code)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or Settings()  # values come from env
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        dapr = DaprInvoker()
+        app.state.settings = cfg
+        app.state.wallet = WalletClient(dapr, cfg.wallet_app_id)
+        app.state.catalog = CatalogClient(dapr, cfg.catalog_app_id)
+        yield
+        await dapr.aclose()
+
+    app = FastAPI(title="gateway", lifespan=lifespan)
+    app.add_exception_handler(DaprInvokeError, _upstream_error)
+    app.include_router(router)
+    return app

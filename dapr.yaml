@@ -1,0 +1,32 @@
+# Dapr multi-app run: `dapr run -f .` from agentbazaar/ starts every service with its sidecar.
+# Needs: `dapr init` (Redis, placement, zipkin) and `docker compose -f docker-compose.dev.yml up -d`.
+# The env values below are dev-only.
+version: 1
+common:
+  resourcesPath: ./dapr/components
+  configFilePath: ./dapr/config.yaml
+apps:
+  - appID: wallet-service
+    appDirPath: ./services/wallet-service
+    appPort: 8001
+    daprHTTPPort: 3501
+    command: ["uv", "run", "uvicorn", "--factory", "app.main:create_app", "--port", "8001"]
+    env:
+      DATABASE_URL: postgresql+asyncpg://wallet:wallet_dev@localhost:5433/walletdb
+      SEED_USER_PASSWORD: demo1234
+
+  - appID: catalog-service
+    appDirPath: ./services/catalog-service
+    appPort: 8002
+    daprHTTPPort: 3502
+    command: ["uv", "run", "uvicorn", "--factory", "app.main:create_app", "--port", "8002"]
+    env:
+      DATABASE_URL: postgresql+asyncpg://catalog:catalog_dev@localhost:5433/catalogdb
+
+  - appID: gateway
+    appDirPath: ./services/gateway
+    appPort: 8000
+    daprHTTPPort: 3500
+    command: ["uv", "run", "uvicorn", "--factory", "app.main:create_app", "--port", "8000"]
+    env:
+      JWT_SECRET: dev-only-jwt-secret-change-me-0123456789

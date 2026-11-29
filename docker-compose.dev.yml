@@ -1,0 +1,28 @@
+# Local dev infra. Redis is NOT here: `dapr init` already runs it (dapr_redis, :6379)
+# along with placement, scheduler and zipkin (:9411).
+# Postgres listens on 5433 because a host Postgres may already own 5432.
+# Dev-only credentials; real secrets go in the k8s secret store (M4).
+name: agentbazaar-dev
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_dev
+    ports: ["127.0.0.1:5433:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/compose/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+    mem_limit: 256m
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]  # SMTP, web UI
+    mem_limit: 64m
+
+volumes:
+  pgdata:

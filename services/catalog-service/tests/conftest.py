@@ -1,0 +1,14 @@
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from app.config import Settings
+from app.main import create_app
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/catalog.db")
+    with TestClient(create_app(settings)) as c:
+        yield c

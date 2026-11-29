@@ -1,0 +1,27 @@
+[project]
+name = "catalog-service"
+version = "0.1.0"
+description = "Shops, listings, inventory, private floor prices, agent registry"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "agentbazaar-common",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+agentbazaar-common = { workspace = true }
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.28", "aiosqlite>=0.20"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore:Dialect sqlite\\+aiosqlite does \\*not\\* support Decimal:Warning"]

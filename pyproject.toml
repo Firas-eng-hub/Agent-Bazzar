@@ -1,0 +1,13 @@
+# uv workspace root (virtual): one lockfile for all Python services.
+[tool.uv.workspace]
+members = ["libs/common", "services/gateway", "services/wallet-service", "services/catalog-service"]
+
+[dependency-groups]
+dev = ["ruff>=0.8"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
