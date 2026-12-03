@@ -7,6 +7,7 @@ members = [
     "agentbazaar-common",
     "buyer-agent",
     "catalog-service",
+    "escrow-service",
     "gateway",
     "guardrail-service",
     "negotiation-service",
@@ -664,6 +665,41 @@ wheels = [
 ]
 
 [[package]]
+name = "escrow-service"
+version = "0.1.0"
+source = { virtual = "services/escrow-service" }
+dependencies = [
+    { name = "agentbazaar-common" },
+    { name = "dapr" },
+    { name = "fastapi" },
+    { name = "pydantic-settings" },
+    { name = "uvicorn" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "httpx" },
+    { name = "mypy" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "agentbazaar-common", editable = "libs/common" },
+    { name = "dapr", specifier = ">=1.19" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "pydantic-settings", specifier = ">=2.6" },
+    { name = "uvicorn", specifier = ">=0.32" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "httpx", specifier = ">=0.28" },
+    { name = "mypy", specifier = ">=1.13" },
+    { name = "pytest", specifier = ">=8" },
+]
+
+[[package]]
 name = "eval-type-backport"
 version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -873,6 +909,7 @@ dependencies = [
     { name = "agentbazaar-common" },
     { name = "fastapi" },
     { name = "pydantic-settings" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "uvicorn" },
 ]
 
@@ -887,6 +924,7 @@ requires-dist = [
     { name = "agentbazaar-common", editable = "libs/common" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "pydantic-settings", specifier = ">=2.6" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.9" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]
 
@@ -2380,6 +2418,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "fastapi" },
     { name = "pydantic-settings" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn" },
 ]
@@ -2398,6 +2437,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "pydantic-settings", specifier = ">=2.6" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.9" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]

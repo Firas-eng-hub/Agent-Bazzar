@@ -21,7 +21,7 @@ if [ -z "${GROQ_API_KEY:-}" ]; then
 fi
 
 # An old stack still holding the ports makes the new apps exit silently.
-busy=$(ss -ltn 2>/dev/null | grep -oE ':(800[0-5]|801[1-3])\b' | sort -u | tr '\n' ' ' || true)
+busy=$(ss -ltn 2>/dev/null | grep -oE ':(800[0-6]|801[1-3])\b' | sort -u | tr '\n' ' ' || true)
 if [ -n "$busy" ]; then
   echo "error: ports already in use: $busy- stop the old stack first: dapr stop -f ." >&2
   exit 1

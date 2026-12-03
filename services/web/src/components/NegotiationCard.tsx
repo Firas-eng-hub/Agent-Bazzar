@@ -12,10 +12,10 @@ const LABEL: Record<Status, string> = {
 
 const tnd = (amount: string) => `${Number(amount).toFixed(0)} TND`;
 
-export function NegotiationCard({ session: s }: { session: Tracked }) {
+export function NegotiationCard({ session: s, chosen }: { session: Tracked; chosen?: boolean }) {
   const shop = shopName(s.shopId);
   return (
-    <article className={`card status-${s.status.toLowerCase()}`}>
+    <article className={`card status-${s.status.toLowerCase()}${chosen ? " chosen" : ""}`}>
       <header>
         <div>
           <strong>{s.listingTitle}</strong>
@@ -47,7 +47,10 @@ export function NegotiationCard({ session: s }: { session: Tracked }) {
         </div>
       )}
       {s.status === "AGREED" && s.agreedPrice && (
-        <footer className="deal">Agreed at {tnd(s.agreedPrice.amount)}</footer>
+        <footer className="deal">
+          Agreed at {tnd(s.agreedPrice.amount)}
+          {chosen && " · picked by your agent"}
+        </footer>
       )}
       {(s.status === "FAILED" || s.status === "BLOCKED") && s.reason && (
         <footer className="nodeal small">{s.reason}</footer>

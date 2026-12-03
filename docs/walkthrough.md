@@ -1,4 +1,4 @@
-# AgentBazaar from zero to hero (state after M2)
+# AgentBazaar from zero to hero (state after M3)
 
 This is the guided tour of what exists today: what the app does, the ideas behind it, every
 service, and one negotiation followed step by step. Commands to run it are in the
@@ -156,7 +156,51 @@ negotiation goes on (TR-9).
 - End to end: `scripts/smoke.sh` against the real stack; the browser UI with Playwright.
 - `scripts/test-all.sh` runs everything: ruff, pytest for every service, mypy, tsc.
 
-## 9. What's next (M3)
-Real mandates signed by the wallet (Ed25519), the buyer agent negotiating with 3 sellers in
-parallel and picking the best deal, and the escrow saga that moves the money (lock → reserve →
-ship → release, with refunds when a step fails).
+## 9. M3: money, mandates and three sellers at once
+
+**The purchase, end to end** (a real run: max 1500 TND, 16 GB RAM):
+1. *Intent → mandate.* `POST /intents` asks wallet-service for a **draft** mandate
+   (`int-…`, max 1500.000, laptops, min RAM 16, expires in 24 h, random nonce). The UI shows it.
+2. *Approval = signature.* `POST /intents/{id}/approve`: the wallet signs the claims with its
+   Ed25519 key (a compact **JWS**, `app/domain/mandates.py`). Only now can money be spent (BR-2).
+   The gateway publishes `intent.created` with the signed mandate.
+3. *The buyer workflow* (`services/buyer-agent/app/workflows/intent.py`) is a **Dapr Workflow**:
+   a Python generator whose every `yield` is recorded, so after a crash it is replayed and resumes.
+   It runs activities (the only place with I/O): find offers (cheapest matching listing per shop,
+   `domain/selection.py`), open 3 sessions **in parallel** (`when_all`), then waits.
+4. *Fan-in.* Each session's end is raised on the workflow as an external event by the
+   `negotiation.agreed/failed` subscriber. Because an event can be lost while the buyer is down,
+   the workflow also wakes every 15 s (a durable timer) and reads the still-open sessions.
+   In the run: TechZone agreed 1254, Medina 1447, Premium failed (its floor is above 1500).
+5. *Best deal* = lowest price, then faster delivery, then rating → TechZone, 1254.
+6. *Escrow saga* (`services/escrow-service/app/workflows/escrow.py`), instance id
+   `esc-<mandate nonce>` so a mandate can pay **once** (BR-4):
+   VERIFY (guardrail checks signature, expiry, owner, category, amount) → LOCK (wallet moves
+   1254 from `user:u42` to `escrow:esc-…`) → RESERVE (catalog takes one unit) → SHIP
+   (durable timer + simulated carrier) → RELEASE (escrow account → `shop:techzone`, sale
+   confirmed) → email via the **SMTP output binding** to Mailpit.
+7. If a step fails after LOCK, the saga **compensates**: unreserve, refund, "Refunded" email.
+
+**Why it can't charge twice (BR-15, TR-5).** Every money move has a fixed ledger tx id
+(`<escrowId>:lock|release|refund`), every stock move is keyed by escrowId, and release/refund
+exclude each other (`wallet-service/app/domain/ledger.py: settle_action`). A retried activity
+just finds its work already done.
+
+**Who may move money (TR-3).** Wallet's `/escrow/*` routes only accept calls whose
+`dapr-caller-app-id` header (set by the Dapr sidecar) is `escrow-service`; in M4 the Dapr ACL
+enforces the same with mTLS identities.
+
+**Trust in the mandate (TR-4).** The guardrail fetches the wallet's public key
+(`GET /mandates/public-key`) and on every message checks that the JWS is valid **and** that its
+payload equals the claims it was given, so raising `maxAmount` after signing is caught
+(`mandate_signature`). No key → no verdict (fail closed).
+
+**Verified live (2026-12-03):** the run above (balance 5000 → 3746, email received, stock −1);
+kill -9 of buyer-agent mid-negotiation and immediate restart → all 3 sessions continued, deal
+and escrow completed; buyer down 45 s → sessions timed out, intent ended NO_DEAL (no hang);
+`SHIP_FAILURE_RATE=1` → REFUNDED, balance unchanged, stock restored; gateway's sidecar calling
+`/escrow/lock` → 403.
+
+## 10. What's next (M4)
+Ansible → k3s + Dapr + ArgoCD, Helm chart, CI pipeline with the agent eval gate, Dapr ACL and
+mTLS, secrets in the Kubernetes secret store.

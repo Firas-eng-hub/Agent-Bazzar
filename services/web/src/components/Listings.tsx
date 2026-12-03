@@ -1,38 +1,20 @@
 import { useEffect, useState } from "react";
-import { listings, startNegotiation } from "../api";
+import { listings } from "../api";
 import { shopName } from "../shops";
-import type { Listing, Session } from "../types";
+import type { Listing } from "../types";
 
-export function Listings({ token, onStarted }: { token: string; onStarted: (s: Session) => void }) {
+/** What the three shops have in stock (browse only: the agent picks for you). */
+export function Listings({ refresh }: { refresh: unknown }) {
   const [items, setItems] = useState<Listing[]>([]);
-  const [max, setMax] = useState("1500");
-  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     listings("laptops").then(setItems, () => setError("Could not load listings."));
-  }, []);
-
-  const negotiate = async (id: string) => {
-    setBusy(id);
-    setError(null);
-    try {
-      onStarted(await startNegotiation(token, id, max));
-    } catch (e) {
-      setError(`Could not start: ${(e as Error).message}`);
-    } finally {
-      setBusy(null);
-    }
-  };
+  }, [refresh]);
 
   return (
-    <section className="listings">
-      <h2>Laptops</h2>
-      <label className="max">
-        My max price (TND)
-        <input inputMode="decimal" value={max} onChange={(e) => setMax(e.target.value)} />
-      </label>
-      <p className="muted small">Your agent can never offer more than this.</p>
+    <section className="panel listings">
+      <h2>In the shops</h2>
       {error && <p className="error">{error}</p>}
       <ul>
         {items.map((l) => (
@@ -43,12 +25,7 @@ export function Listings({ token, onStarted }: { token: string; onStarted: (s: S
                 {shopName(l.shopId)} · {String(l.specs.ramGb ?? "?")} GB RAM · {l.stock} left
               </span>
             </div>
-            <div className="row">
-              <span className="price">{Number(l.price.amount).toFixed(0)} TND</span>
-              <button disabled={busy !== null} onClick={() => negotiate(l.id)}>
-                {busy === l.id ? "Starting…" : "Negotiate"}
-              </button>
-            </div>
+            <span className="price">{Number(l.price.amount).toFixed(0)} TND</span>
           </li>
         ))}
       </ul>

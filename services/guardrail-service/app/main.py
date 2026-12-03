@@ -5,6 +5,7 @@ from agentbazaar_common.dapr import DaprInvoker
 from fastapi import FastAPI
 
 from app.adapters.events import ViolationPublisher
+from app.adapters.keys import WalletKeys
 from app.api.routes import router
 from app.config import Settings
 
@@ -17,6 +18,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dapr = DaprInvoker()
         app.state.settings = cfg
         app.state.publisher = ViolationPublisher(dapr, cfg.pubsub_name)
+        app.state.keys = WalletKeys(dapr, cfg.wallet_app_id)
         yield
         await dapr.aclose()
 

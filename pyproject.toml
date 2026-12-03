@@ -5,6 +5,7 @@ members = ["libs/common", "services/gateway", "services/wallet-service", "servic
     "services/negotiation-service",
     "services/seller-agent",
     "services/buyer-agent",
+    "services/escrow-service",
 ]
 
 [dependency-groups]

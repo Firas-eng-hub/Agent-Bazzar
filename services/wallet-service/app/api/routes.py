@@ -2,7 +2,13 @@ from collections.abc import AsyncIterator
 from typing import Annotated, cast
 
 from agentbazaar_common.base import Money
-from agentbazaar_common.wallet import Credentials, LedgerEntryOut, VerifiedUser, WalletOut
+from agentbazaar_common.wallet import (
+    Credentials,
+    LedgerEntryOut,
+    UserOut,
+    VerifiedUser,
+    WalletOut,
+)
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.adapters.db import Database
@@ -48,3 +54,12 @@ async def get_wallet(user_id: str, repo: Repo) -> WalletOut:
     return WalletOut(
         user_id=user_id, balance=Money(amount=await repo.balance(account)), entries=entries
     )
+
+
+@router.get("/users/{user_id}")
+async def get_user(user_id: str, repo: Repo) -> UserOut:
+    """Internal: escrow reads the buyer's email for the receipt (BR-17)."""
+    user = await repo.user(user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown user")
+    return UserOut(user_id=user.id, name=user.name, email=user.email)

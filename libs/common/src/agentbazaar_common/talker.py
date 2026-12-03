@@ -45,6 +45,7 @@ class AgentTalker:
         llm_component: str,
         statestore: str = "statestore",
         timeout_seconds: int = 8,
+        runtime: wf.WorkflowRuntime | None = None,
     ) -> None:
         self.timeout = timeout_seconds
         self.agent = DurableAgent(
@@ -59,6 +60,7 @@ class AgentTalker:
                 summarize_on_completion=False,  # would cost one more LLM call per turn
             ),
             execution=AgentExecutionConfig(max_iterations=1),  # no tools: one LLM call
+            runtime=runtime,  # shared with the service's own workflows, if any
         )
         self.agent.text_formatter = _Quiet()
         self.runner = AgentRunner(name=f"{name}-runner")

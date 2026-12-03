@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 from agentbazaar_common.base import Money
-from agentbazaar_common.mandate import Mandate
+from agentbazaar_common.mandate import Mandate, SignedMandate
 from agentbazaar_common.session import OpenSession
 from app.domain.state import SessionState
 
@@ -20,14 +20,18 @@ def open_req(session_id: str = "neg-test1") -> OpenSession:
         buyer_app_id="buyer-agent",
         shop_id="techzone",
         seller_app_id="seller-techzone",
-        mandate=Mandate(
-            sub="u42",
-            intent_id="int-1",
-            max_amount=Decimal("1500"),
-            category="laptops",
-            exp=int(NOW) + 86400,
-            nonce="n1",
+        mandate=SignedMandate(
+            jws="header.payload.sig",  # the guardrail (faked here) verifies it
+            mandate=Mandate(
+                sub="u42",
+                intent_id="int-1",
+                max_amount=Decimal("1500"),
+                category="laptops",
+                exp=int(NOW) + 86400,
+                nonce="n1",
+            ),
         ),
+        intent_id="int-1",
     )
 
 

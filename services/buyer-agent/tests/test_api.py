@@ -1,49 +1,35 @@
 from collections.abc import Iterator
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from agentbazaar_common.base import Money
-from agentbazaar_common.catalog import AgentCard, ListingOut
+from agentbazaar_common.intent import IntentStart
 from agentbazaar_common.llm import LLMError
-from agentbazaar_common.session import OpenSession, SessionStatus, SessionView
-from app.api.routes import get_backends
+from agentbazaar_common.mandate import SignedMandate
+from agentbazaar_common.session import SessionStatus
 from app.config import Settings
 from app.main import create_app
 from fastapi.testclient import TestClient
 from helpers import mandate, view
 
 
-class FakeBackends:
-    opened: list[OpenSession] = []
+class FakeWorkflows:
+    def __init__(self) -> None:
+        self.started: dict[str, dict[str, Any]] = {}
+        self.events: list[tuple[str, str]] = []
 
-    async def listing(self, listing_id: str) -> ListingOut:
-        return ListingOut(
-            id=listing_id,
-            shop_id="techzone",
-            title="ThinkPad T14",
-            category="laptops",
-            specs={},
-            price=Money(amount=Decimal("1490")),
-            stock=3,
-        )
+    async def exists(self, instance_id: str) -> bool:
+        return instance_id in self.started
 
-    async def seller_card(self, shop_id: str, category: str) -> AgentCard | None:
-        return AgentCard(
-            agent_id=f"seller:{shop_id}",
-            shop="TechZone",
-            categories=["laptops"],
-            endpoint="seller-techzone",
-            persona="fast",
-            rating=4.2,
-        )
+    async def start(self, instance_id: str, data: dict[str, Any]) -> None:
+        self.started[instance_id] = data
 
-    async def open_session(self, req: OpenSession) -> SessionView:
-        self.opened.append(req)
-        return SessionView(
-            **req.model_dump(exclude={"mandate", "buyer_app_id", "seller_app_id"}),
-            status=SessionStatus.BUYER_TURN,
-            round=1,
-        )
+    async def raise_event(self, instance_id: str, name: str, data: dict[str, Any]) -> None:
+        self.events.append((instance_id, name))
+
+
+FAKE_WF = FakeWorkflows()
 
 
 class DownTalker:
@@ -54,31 +40,9 @@ class DownTalker:
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("DAPR_HTTP_PORT", "3500")  # never contacted
-    app = create_app(Settings(), talker=DownTalker())
-    app.dependency_overrides[get_backends] = FakeBackends
+    app = create_app(Settings(), talker=DownTalker(), workflows=FAKE_WF)
     with TestClient(app) as c:
         yield c
-
-
-def test_start_opens_a_session_with_the_shop_agent(client: TestClient) -> None:
-    body = {"listingId": "tz-t14", "mandate": mandate().model_dump(mode="json")}
-    r = client.post("/negotiations", json=body)
-    assert r.status_code == 201
-    assert r.json()["status"] == "BUYER_TURN" and "mandate" not in r.json()
-    req = FakeBackends.opened[-1]
-    assert (req.seller_app_id, req.buyer_app_id, req.buyer_id) == (
-        "seller-techzone",
-        "buyer-agent",
-        "u42",
-    )
-
-
-def test_start_refuses_listing_outside_mandate_category(client: TestClient) -> None:
-    m = mandate().model_copy(update={"category": "phones"})
-    r = client.post(
-        "/negotiations", json={"listingId": "tz-t14", "mandate": m.model_dump(mode="json")}
-    )
-    assert r.status_code == 422
 
 
 def test_turn_with_llm_down_uses_template(client: TestClient) -> None:
@@ -90,3 +54,43 @@ def test_turn_with_llm_down_uses_template(client: TestClient) -> None:
 
 def test_turn_without_mandate_is_refused(client: TestClient) -> None:
     assert client.post("/turn", json={"session": view().model_dump(mode="json")}).status_code == 422
+
+
+def _start(sub: str = "u42") -> dict[str, object]:
+    signed = SignedMandate(mandate=mandate(), jws="a.b.c")
+    data = IntentStart(intent_id="int-1", buyer_id=sub, signed=signed).model_dump(mode="json")
+    return {"data": data}
+
+
+def test_subscribes_to_intents_and_negotiation_results(client: TestClient) -> None:
+    topics = {s["topic"] for s in client.get("/dapr/subscribe").json()}
+    assert topics == {"intent.created", "negotiation.agreed", "negotiation.failed"}
+
+
+def test_intent_created_starts_one_workflow(client: TestClient) -> None:
+    FAKE_WF.started.clear()
+    for _ in range(2):  # redelivery
+        r = client.post("/events/intent-created", json=_start())
+        assert r.json() == {"status": "SUCCESS"}
+    assert list(FAKE_WF.started) == ["int-1"]
+
+
+def test_intent_for_someone_elses_mandate_is_dropped(client: TestClient) -> None:
+    FAKE_WF.started.clear()
+    assert client.post("/events/intent-created", json=_start("u7")).json()["status"] == "DROP"
+    assert FAKE_WF.started == {}
+
+
+def test_negotiation_end_is_raised_on_the_intent_workflow(client: TestClient) -> None:
+    v = view().model_copy(
+        update={
+            "status": SessionStatus.AGREED,
+            "intent_id": "int-1",
+            "agreed_price": Money(amount=Decimal("1300")),
+        }
+    )
+    r = client.post(
+        "/events/negotiation-ended", json={"data": {"session": v.model_dump(mode="json")}}
+    )
+    assert r.json() == {"status": "SUCCESS"}
+    assert FAKE_WF.events[-1] == ("int-1", "session-ended-neg-test1")

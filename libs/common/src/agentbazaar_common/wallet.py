@@ -15,6 +15,12 @@ class VerifiedUser(CamelModel):
     name: str
 
 
+class UserOut(CamelModel):
+    user_id: str
+    name: str
+    email: str
+
+
 class LedgerEntryOut(CamelModel):
     tx_id: str
     amount: SignedAmount  # negative = debit, positive = credit

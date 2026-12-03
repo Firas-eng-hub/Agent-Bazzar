@@ -7,6 +7,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.adapters.backends import Backends
+from app.api.intents import Workflows
+from app.api.intents import router as intents_router
 from app.api.routes import Talker, router
 from app.config import Settings
 from app.domain.text import GOAL, INSTRUCTIONS, ROLE
@@ -18,9 +20,13 @@ async def _upstream_error(_: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": "upstream error"}, status_code=code)
 
 
-def create_app(settings: Settings | None = None, talker: Talker | None = None) -> FastAPI:
-    """talker: inject a fake in tests; by default a Dapr Agents agent is built when the LLM
-    is enabled."""
+def create_app(
+    settings: Settings | None = None,
+    talker: Talker | None = None,
+    workflows: Workflows | None = None,
+) -> FastAPI:
+    """talker / workflows: inject fakes in tests. By default one Dapr WorkflowRuntime hosts
+    both the intent workflow and the Dapr Agents agent that writes the chat text."""
     cfg = settings or Settings()  # values come from env
     logging.basicConfig(level=logging.INFO)
 
@@ -28,8 +34,19 @@ def create_app(settings: Settings | None = None, talker: Talker | None = None) -
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         dapr = DaprInvoker()
         app.state.settings = cfg
-        app.state.backends = Backends(dapr, cfg.catalog_app_id, cfg.negotiation_app_id)
-        agent = None
+        app.state.intents = Backends(dapr, cfg)
+        runtime, agent = None, None
+        if workflows is None:
+            import dapr.ext.workflow as wf
+
+            from app.adapters.workflows import DaprWorkflows
+            from app.workflows import intent
+
+            runtime = wf.WorkflowRuntime()
+            intent.register(runtime, cfg)
+            app.state.workflows = DaprWorkflows()
+        else:
+            app.state.workflows = workflows
         if talker is None and cfg.llm_enabled:
             from agentbazaar_common.talker import AgentTalker  # heavy import: only when used
 
@@ -40,15 +57,21 @@ def create_app(settings: Settings | None = None, talker: Talker | None = None) -
                 instructions=INSTRUCTIONS,
                 llm_component=cfg.llm_component,
                 timeout_seconds=cfg.llm_timeout_seconds,
+                runtime=runtime,
             )
-            agent.start()
+            agent.start()  # also starts the shared runtime
+        elif runtime is not None:
+            runtime.start()
         app.state.talker = talker or agent
         yield
         if agent is not None:
             agent.stop()
+        if runtime is not None:
+            runtime.shutdown()
         await dapr.aclose()
 
     app = FastAPI(title="buyer-agent", lifespan=lifespan)
     app.add_exception_handler(DaprInvokeError, _upstream_error)
     app.include_router(router)
+    app.include_router(intents_router)
     return app

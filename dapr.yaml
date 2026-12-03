@@ -15,6 +15,8 @@ apps:
     env:
       DATABASE_URL: postgresql+asyncpg://wallet:wallet_dev@localhost:5433/walletdb
       SEED_USER_PASSWORD: demo1234
+      # Dev-only Ed25519 seed for signing mandates (a k8s secret in M4). Any base64 32 bytes.
+      MANDATE_SIGNING_KEY: 4N4IWhYxPQHp+SXbAgfoyteT9mJL8ZgmveQKxLWmy0I=
 
   - appID: catalog-service
     appDirPath: ./services/catalog-service
@@ -49,6 +51,15 @@ apps:
     appPort: 8005
     daprHTTPPort: 3505
     command: ["uv", "run", "uvicorn", "--factory", "app.main:create_app", "--port", "8005"]
+
+  - appID: escrow-service
+    appDirPath: ./services/escrow-service
+    appPort: 8006
+    daprHTTPPort: 3506
+    command: ["uv", "run", "uvicorn", "--factory", "app.main:create_app", "--port", "8006"]
+    env:
+      SHIP_SECONDS: "3"
+      SHIP_FAILURE_RATE: "0"  # demo: "1" makes every shipment fail -> compensation + refund
 
   - appID: seller-techzone
     appDirPath: ./services/seller-agent

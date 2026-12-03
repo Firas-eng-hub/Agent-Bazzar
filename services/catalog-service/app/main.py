@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from app.adapters.db import Database
 from app.adapters.seed import seed
+from app.api.reservations import router as reservations_router
 from app.api.routes import router
 from app.config import Settings
 
@@ -24,4 +25,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="catalog-service", lifespan=lifespan)
     app.include_router(router)
+    app.include_router(reservations_router)
     return app

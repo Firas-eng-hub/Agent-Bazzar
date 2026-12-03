@@ -34,3 +34,19 @@ def test_user_balance_cannot_go_negative() -> None:
 
 def test_system_account_may_go_negative() -> None:
     ledger.check_can_debit("system:mint", Decimal("0"), Decimal("1000"))
+
+
+def test_funds_state_and_settle_rules() -> None:
+    from agentbazaar_common.escrow import FundsState as F
+    from app.domain.ledger import funds_state, settle_action
+
+    assert funds_state("e", []) is F.NONE
+    assert funds_state("e", ["e:lock"]) is F.LOCKED
+    assert funds_state("e", ["e:lock", "e:refund"]) is F.REFUNDED
+    assert funds_state("e", ["e:lock", "e:release"]) is F.RELEASED
+    assert settle_action(F.LOCKED, "release") == "post"
+    assert settle_action(F.RELEASED, "release") == "noop"
+    assert settle_action(F.REFUNDED, "release") == "conflict"
+    assert settle_action(F.NONE, "release") == "conflict"
+    assert settle_action(F.NONE, "refund") == "noop"
+    assert settle_action(F.RELEASED, "refund") == "conflict"

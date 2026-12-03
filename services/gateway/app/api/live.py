@@ -1,60 +1,17 @@
-"""Negotiation endpoints, the Dapr subscription and the live WebSocket feed."""
+"""The Dapr subscription and the live WebSocket feed."""
 
-from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, cast
+from typing import Any, cast
 
-from agentbazaar_common.base import Amount, CamelModel
 from agentbazaar_common.events import LIVE_TOPICS
-from agentbazaar_common.session import SessionView, StartNegotiation
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi import status as http
 
-from app.adapters.agents import NegotiationClient
 from app.adapters.live import LiveHub
-from app.api.deps import Catalog, SettingsDep, User
-from app.domain.mandates import draft_mandate, event_owner
+from app.api.deps import SettingsDep
+from app.domain.events import event_owner
 from app.domain.tokens import InvalidToken, verify
 
 router = APIRouter()
-
-
-class NegotiationIn(CamelModel):
-    listing_id: str
-    max_amount: Amount
-
-
-def get_negotiations(request: Request) -> NegotiationClient:
-    return cast(NegotiationClient, request.app.state.negotiations)
-
-
-Negotiations = Annotated[NegotiationClient, Depends(get_negotiations)]
-
-
-@router.post("/negotiations", status_code=http.HTTP_201_CREATED)
-async def start_negotiation(
-    body: NegotiationIn,
-    user: User,
-    catalog: Catalog,
-    negotiations: Negotiations,
-    settings: SettingsDep,
-) -> SessionView:
-    listing = await catalog.listing(body.listing_id)
-    mandate = draft_mandate(
-        user.user_id,
-        listing.category,
-        body.max_amount,
-        datetime.now(UTC),
-        timedelta(hours=settings.mandate_ttl_hours),
-    )
-    return await negotiations.start(StartNegotiation(listing_id=listing.id, mandate=mandate))
-
-
-@router.get("/negotiations/{session_id}")
-async def get_negotiation(session_id: str, user: User, negotiations: Negotiations) -> SessionView:
-    session = await negotiations.get(session_id)
-    if session is None or session.buyer_id != user.user_id:
-        raise HTTPException(http.HTTP_404_NOT_FOUND, "unknown negotiation")
-    return session
 
 
 @router.get("/dapr/subscribe", include_in_schema=False)

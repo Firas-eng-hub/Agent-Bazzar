@@ -55,7 +55,7 @@ class Engine:
             return StepResult(s)
         if protocol.timed_out(s, now, self.turn_timeout):
             return _closed(protocol.end(s, SessionStatus.FAILED, f"{party} turn timed out", now))
-        mandate = s.mandate if party is Party.BUYER else None
+        mandate = s.mandate.mandate if party is Party.BUYER else None
         try:
             move = await self.agents.turn(
                 s.app_id(party), TurnRequest(session=s.view(), mandate=mandate)

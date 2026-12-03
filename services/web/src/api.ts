@@ -1,4 +1,4 @@
-import type { Listing, Session } from "./types";
+import type { Escrow, Intent, Listing, MandateOut, Session } from "./types";
 
 const BASE = "/api";
 
@@ -19,11 +19,19 @@ export async function login(email: string, password: string): Promise<string> {
 export const listings = (category: string) =>
   call<Listing[]>(`/listings?category=${encodeURIComponent(category)}`, null);
 
-export const startNegotiation = (token: string, listingId: string, maxAmount: string) =>
-  call<Session>("/negotiations", token, {
+export const createIntent = (token: string, maxAmount: string, minRamGb: number | null) =>
+  call<MandateOut>("/intents", token, {
     method: "POST",
-    body: JSON.stringify({ listingId, maxAmount }),
+    body: JSON.stringify({ category: "laptops", maxAmount, minRamGb }),
   });
+
+export const approveIntent = (token: string, intentId: string) =>
+  call<Intent>(`/intents/${intentId}/approve`, token, { method: "POST" });
+
+export const getWallet = (token: string) =>
+  call<{ balance: { amount: string } }>("/wallet", token);
+
+export const getEscrow = (token: string, id: string) => call<Escrow>(`/escrows/${id}`, token);
 
 export const getNegotiation = (token: string, id: string) =>
   call<Session>(`/negotiations/${id}`, token);

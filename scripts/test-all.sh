@@ -19,8 +19,10 @@ for dir in libs/common services/*/; do
   fi
 done
 
-echo "== mypy --strict (wallet-service)"
-(cd services/wallet-service && $UV run mypy app)
+for svc in wallet-service escrow-service; do
+  echo "== mypy --strict ($svc)"
+  (cd services/$svc && $UV run mypy app)
+done
 
 if [ -d services/web/node_modules ]; then
   echo "== tsc (web)"

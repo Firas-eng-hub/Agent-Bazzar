@@ -5,10 +5,11 @@ from agentbazaar_common.dapr import DaprInvokeError, DaprInvoker
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.adapters.agents import NegotiationClient
+from app.adapters.agents import AgentsClient
 from app.adapters.backends import CatalogClient, WalletClient
 from app.adapters.live import LiveHub
-from app.api.negotiations import router as negotiations_router
+from app.api.intents import router as intents_router
+from app.api.live import router as live_router
 from app.api.routes import router
 from app.config import Settings
 
@@ -31,7 +32,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = cfg
         app.state.wallet = WalletClient(dapr, cfg.wallet_app_id)
         app.state.catalog = CatalogClient(dapr, cfg.catalog_app_id)
-        app.state.negotiations = NegotiationClient(dapr, cfg.buyer_app_id, cfg.negotiation_app_id)
+        app.state.agents = AgentsClient(
+            dapr,
+            buyer_app_id=cfg.buyer_app_id,
+            negotiation_app_id=cfg.negotiation_app_id,
+            escrow_app_id=cfg.escrow_app_id,
+            pubsub=cfg.pubsub_name,
+        )
         app.state.live = LiveHub()
         yield
         await dapr.aclose()
@@ -39,5 +46,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="gateway", lifespan=lifespan)
     app.add_exception_handler(DaprInvokeError, _upstream_error)
     app.include_router(router)
-    app.include_router(negotiations_router)
+    app.include_router(intents_router)
+    app.include_router(live_router)
     return app

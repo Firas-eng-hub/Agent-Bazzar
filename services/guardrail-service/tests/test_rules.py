@@ -2,10 +2,11 @@ from decimal import Decimal
 
 from agentbazaar_common.base import Money
 from agentbazaar_common.guardrail import CheckRequest
-from agentbazaar_common.mandate import Mandate
 from agentbazaar_common.negotiation import MessageType, NegotiationMessage
 from agentbazaar_common.session import Party
 from app.domain.rules import check
+from mandates import mandate as make_mandate
+from mandates import signed
 
 NOW = 1_800_000_000
 
@@ -18,14 +19,7 @@ def req(
     category: str = "laptops",
     exp: int = NOW + 3600,
 ) -> CheckRequest:
-    mandate = Mandate(
-        sub="u42",
-        intent_id="int-1",
-        max_amount=Decimal("1500"),
-        category="laptops",
-        exp=exp,
-        nonce="n1",
-    )
+    mandate = signed(make_mandate(exp))
     msg = NegotiationMessage(
         session_id="neg-abcd",
         round=1,

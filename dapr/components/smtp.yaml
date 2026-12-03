@@ -1,0 +1,23 @@
+# Receipt emails (BR-17). Dev: Mailpit from docker-compose.dev.yml (SMTP :1025, UI :8025).
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: smtp
+spec:
+  type: bindings.smtp
+  version: v1
+  metadata:
+    - name: host
+      value: localhost
+    - name: port
+      value: "1025"
+    - name: user
+      value: ""
+    - name: password
+      value: ""
+    - name: skipTLSVerify
+      value: "true"
+    - name: emailFrom
+      value: receipts@agentbazaar.local
+scopes:
+  - escrow-service

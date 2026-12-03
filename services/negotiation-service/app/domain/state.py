@@ -1,11 +1,11 @@
 """Full actor state of one session. Only SessionView ever leaves the service."""
 
-from agentbazaar_common.mandate import Mandate
+from agentbazaar_common.mandate import SignedMandate
 from agentbazaar_common.session import TERMINAL, OpenSession, Party, SessionStatus, SessionView
 
 
 class SessionState(SessionView):
-    mandate: Mandate
+    mandate: SignedMandate  # claims + JWS; the guardrail verifies the signature
     buyer_app_id: str
     seller_app_id: str
     turn_started_at: float

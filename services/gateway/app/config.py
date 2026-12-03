@@ -9,5 +9,6 @@ class Settings(BaseSettings):
     catalog_app_id: str = "catalog-service"
     buyer_app_id: str = "buyer-agent"
     negotiation_app_id: str = "negotiation-service"
+    escrow_app_id: str = "escrow-service"
     pubsub_name: str = "pubsub"
     mandate_ttl_hours: int = 24

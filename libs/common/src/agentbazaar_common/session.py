@@ -5,7 +5,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from agentbazaar_common.base import CamelModel, Money
-from agentbazaar_common.mandate import Mandate
+from agentbazaar_common.mandate import Mandate, SignedMandate
 from agentbazaar_common.negotiation import MessageType, NegotiationMessage, Terms
 
 
@@ -37,7 +37,8 @@ class OpenSession(CamelModel):
     buyer_app_id: str
     shop_id: str
     seller_app_id: str
-    mandate: Mandate  # never shown to the seller
+    mandate: SignedMandate  # never shown to the seller
+    intent_id: str | None = None
 
 
 class SessionView(CamelModel):
@@ -56,6 +57,7 @@ class SessionView(CamelModel):
     messages: list[NegotiationMessage] = []
     agreed_price: Money | None = None
     reason: str | None = None
+    intent_id: str | None = None
 
 
 class AgentMove(CamelModel):
@@ -65,13 +67,6 @@ class AgentMove(CamelModel):
     price: Money | None = None
     terms: Terms | None = None
     text: str = Field(default="", max_length=2000)
-
-
-class StartNegotiation(CamelModel):
-    """gateway -> buyer-agent: negotiate one listing under a mandate (M2: one seller)."""
-
-    listing_id: str
-    mandate: Mandate
 
 
 class TurnRequest(CamelModel):

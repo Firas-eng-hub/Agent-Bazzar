@@ -1,7 +1,9 @@
 """Pub/sub topics and event payloads (ARCHITECTURE section 7). Payloads are the CloudEvent data."""
 
 from agentbazaar_common.base import CamelModel
+from agentbazaar_common.escrow import EscrowView
 from agentbazaar_common.guardrail import Violation
+from agentbazaar_common.intent import IntentView
 from agentbazaar_common.negotiation import NegotiationMessage
 from agentbazaar_common.session import Party, SessionView
 
@@ -12,6 +14,26 @@ NEGOTIATION_MESSAGE = "negotiation.message"
 NEGOTIATION_AGREED = "negotiation.agreed"
 NEGOTIATION_FAILED = "negotiation.failed"
 GUARDRAIL_VIOLATION = "guardrail.violation"
+INTENT_CREATED = "intent.created"
+INTENT_UPDATED = "intent.updated"
+MANDATE_ISSUED = "mandate.issued"
+MANDATE_CONSUMED = "mandate.consumed"
+ESCROW_STARTED = "escrow.started"
+ESCROW_FUNDS_LOCKED = "escrow.funds_locked"
+ESCROW_ITEM_RESERVED = "escrow.item_reserved"
+ESCROW_SHIPPED = "escrow.shipped"
+ESCROW_COMPLETED = "escrow.completed"
+ESCROW_REFUNDED = "escrow.refunded"
+ESCROW_FAILED = "escrow.failed"
+ESCROW_TOPICS = [
+    ESCROW_STARTED,
+    ESCROW_FUNDS_LOCKED,
+    ESCROW_ITEM_RESERVED,
+    ESCROW_SHIPPED,
+    ESCROW_COMPLETED,
+    ESCROW_REFUNDED,
+    ESCROW_FAILED,
+]
 
 LIVE_TOPICS = [
     NEGOTIATION_STARTED,
@@ -19,6 +41,8 @@ LIVE_TOPICS = [
     NEGOTIATION_AGREED,
     NEGOTIATION_FAILED,
     GUARDRAIL_VIOLATION,
+    INTENT_UPDATED,
+    *ESCROW_TOPICS,
 ]
 
 
@@ -45,3 +69,23 @@ class ViolationEvent(CamelModel):
     party: Party
     violations: list[Violation]
     text: str = ""
+
+
+class IntentEvent(CamelModel):
+    """intent.updated: the intent after the change."""
+
+    intent: IntentView
+
+
+class EscrowEvent(CamelModel):
+    """escrow.*: the escrow after the step."""
+
+    escrow: EscrowView
+
+
+class MandateEvent(CamelModel):
+    """mandate.issued / mandate.consumed. No signature: just who and which intent."""
+
+    intent_id: str
+    buyer_id: str
+    nonce: str

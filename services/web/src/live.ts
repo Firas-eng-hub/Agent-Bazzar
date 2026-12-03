@@ -1,38 +1,58 @@
 import { useEffect, useReducer } from "react";
-import { getNegotiation, liveUrl } from "./api";
-import type { LiveEvent, Session, Violation } from "./types";
+import { liveUrl } from "./api";
+import type { Escrow, Intent, LiveEvent, Session, Violation } from "./types";
 
 export type Blocked = { party: string; violations: Violation[]; text: string };
 export type Tracked = Session & { blocked?: Blocked };
-export type Sessions = Record<string, Tracked>;
+export type Live = {
+  sessions: Record<string, Tracked>;
+  intents: Record<string, Intent>;
+  escrows: Record<string, Escrow>;
+};
 
-type Action = { kind: "upsert"; session: Session } | { kind: "event"; event: LiveEvent };
+type Action = { kind: "intent"; intent: Intent } | { kind: "event"; event: LiveEvent };
 
-function reduce(state: Sessions, action: Action): Sessions {
-  if (action.kind === "upsert") {
-    const prev = state[action.session.sessionId];
-    return { ...state, [action.session.sessionId]: { ...action.session, blocked: prev?.blocked } };
+const EMPTY: Live = { sessions: {}, intents: {}, escrows: {} };
+
+function upsertSession(state: Live, session: Session): Live {
+  const prev = state.sessions[session.sessionId];
+  const sessions = { ...state.sessions, [session.sessionId]: { ...session, blocked: prev?.blocked } };
+  return { ...state, sessions };
+}
+
+function reduce(state: Live, action: Action): Live {
+  if (action.kind === "intent") {
+    return { ...state, intents: { ...state.intents, [action.intent.intentId]: action.intent } };
   }
   const ev = action.event;
+  if (ev.topic === "intent.updated") return reduce(state, { kind: "intent", intent: ev.data.intent });
+  if (ev.topic.startsWith("escrow.")) {
+    const e = (ev.data as { escrow: Escrow }).escrow;
+    const prev = state.escrows[e.escrowId];
+    if (prev && prev.done.length > e.done.length && e.status === "RUNNING") return state; // late event
+    return { ...state, escrows: { ...state.escrows, [e.escrowId]: e } };
+  }
   if (ev.topic === "negotiation.message") {
-    const s = state[ev.data.sessionId];
+    const s = state.sessions[ev.data.sessionId];
     if (!s) return state;
     const m = ev.data.message;
     const dup = s.messages.some((x) => x.round === m.round && x.from === m.from && x.type === m.type);
-    return dup ? state : { ...state, [s.sessionId]: { ...s, messages: [...s.messages, m] } };
+    return dup ? state : upsertSession(state, { ...s, messages: [...s.messages, m] });
   }
   if (ev.topic === "guardrail.violation") {
-    const s = state[ev.data.sessionId];
+    const s = state.sessions[ev.data.sessionId];
     if (!s) return state;
     const { party, violations, text } = ev.data;
-    return { ...state, [s.sessionId]: { ...s, blocked: { party, violations, text } } };
+    const sessions = { ...state.sessions, [s.sessionId]: { ...s, blocked: { party, violations, text } } };
+    return { ...state, sessions };
   }
-  return reduce(state, { kind: "upsert", session: ev.data.session });
+  if ("session" in ev.data) return upsertSession(state, ev.data.session);
+  return state;
 }
 
-/** Live negotiation state: REST for the initial view, WebSocket events afterwards. */
-export function useSessions(token: string) {
-  const [sessions, dispatch] = useReducer(reduce, {});
+/** Live state of the user's intents, their negotiations and escrows, pushed over a WebSocket. */
+export function useLive(token: string) {
+  const [live, dispatch] = useReducer(reduce, EMPTY);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -53,7 +73,6 @@ export function useSessions(token: string) {
     };
   }, [token]);
 
-  const track = (s: Session) => dispatch({ kind: "upsert", session: s });
-  const refresh = async (id: string) => track(await getNegotiation(token, id));
-  return { sessions, track, refresh };
+  const trackIntent = (intent: Intent) => dispatch({ kind: "intent", intent });
+  return { live, trackIntent };
 }

@@ -1,7 +1,7 @@
 """Guardrail check request/verdict (guardrail-service API)."""
 
 from agentbazaar_common.base import CamelModel
-from agentbazaar_common.mandate import Mandate
+from agentbazaar_common.mandate import SignedMandate
 from agentbazaar_common.negotiation import NegotiationMessage
 from agentbazaar_common.session import Party
 
@@ -12,7 +12,7 @@ class CheckRequest(CamelModel):
     category: str
     party: Party
     message: NegotiationMessage
-    mandate: Mandate
+    mandate: SignedMandate
 
 
 class Violation(CamelModel):

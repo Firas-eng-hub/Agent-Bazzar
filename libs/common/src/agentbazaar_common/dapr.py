@@ -65,5 +65,20 @@ class DaprInvoker:
         if resp.status_code >= 400:
             raise DaprInvokeError(resp.status_code, resp.text)
 
+    async def invoke_binding(
+        self, name: str, operation: str, data: Any, metadata: dict[str, str] | None = None
+    ) -> None:
+        """Call an output binding (e.g. smtp)."""
+        body = {"operation": operation, "data": data, "metadata": metadata or {}}
+        resp = await self._client.post(f"/v1.0/bindings/{name}", json=body)
+        if resp.status_code >= 400:
+            raise DaprInvokeError(resp.status_code, resp.text)
+
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    async def __aenter__(self) -> "DaprInvoker":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
