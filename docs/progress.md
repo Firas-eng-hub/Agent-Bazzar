@@ -1508,3 +1508,38 @@ the buyer's illegal offers, so no illegal price was ever *recorded*. The second 
 went unnoticed. Invariant I9 ("an honest agent is never blocked") now turns every such block into a failure.
 
 Checks: `ruff check` + `ruff format --check` on `evals/` clean; every file under 200 lines; actionlint clean.
+
+### 8.3 Build, scan and push the images (file written by Claude)
+
+**What 8.3 is about.** Until now the 9 images were built by hand on the VM (`docker build` + import into k3s, step 4):
+slow, invisible to the rest of the team, and the reason the disk filled up twice. 8.3 moves image building into the
+pipeline: every commit on `main` that passed all the checks (lint, tests, mypy, web, **eval gate**) is built into
+images on GitHub's runners, **scanned for known vulnerabilities**, and pushed to the GitHub Container Registry (GHCR).
+Code that fails any check never becomes an image. In 8.4 the cluster will switch from the hand-imported images to
+these, and CI will update the tag in git so Argo CD deploys each new version.
+
+New job `images` in `.github/workflows/ci.yml` (matrix ×9: gateway, wallet, catalog, guardrail, negotiation, buyer,
+seller, escrow, web; one seller image runs ×3 in the cluster):
+
+| Step | What | Why |
+|---|---|---|
+| needs | `eval-gate`, `typecheck`, `web` (and so `lint` + `test`) | only fully checked code is built |
+| tag | `sha-<7-char commit id>`, e.g. `sha-52d4e63` | immutable and traceable: every running pod points to the exact commit it was built from (no `latest`) |
+| build | `docker/build-push-action`, same Dockerfiles as step 4, `load: true` | the image is built into the runner first, so it can be scanned **before** anything is published |
+| cache | GitHub Actions cache per image (`type=gha`) | unchanged layers (Python wheels, npm) are reused between runs |
+| label | `org.opencontainers.image.source` = the repo URL | GHCR links each package to the repository |
+| Trivy report | CRITICAL + HIGH, fixable only, never fails | visibility: shown in the job log |
+| **Trivy gate** | **any fixable CRITICAL vulnerability fails the job** | ARCHITECTURE §9.3; unfixed CVEs are ignored because no update exists yet |
+| push | `ghcr.io/firas-eng-hub/agentbazaar/<image>:sha-…`, **main only** | pull requests are built and scanned but never published |
+
+Permissions: this job alone gets `packages: write` (to push with the workflow's own `GITHUB_TOKEN`); every other
+job keeps `contents: read`. No personal token is stored in GitHub.
+
+Pre-check (Claude), so the gate is realistic: Trivy on the base image of the 8 Python services:
+```bash
+docker run --rm -v trivy-cache:/root/.cache aquasec/trivy:0.76.2 image --severity CRITICAL,HIGH --ignore-unfixed python:3.12-slim
+#   python:3.12-slim (debian 13.8)   Total: 9 (HIGH: 9, CRITICAL: 0)
+```
+0 fixable CRITICAL in the base: the gate can pass, and it will fail if a dependency brings one in.
+Versions checked to exist before pinning (lesson from 8.1): `docker/setup-buildx-action@v4`, `docker/login-action@v4`,
+`docker/build-push-action@v7`, `aquasecurity/trivy-action@v0.36.0` (pinned to the exact version). actionlint: clean.
