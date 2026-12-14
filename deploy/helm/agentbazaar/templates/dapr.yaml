@@ -1,0 +1,68 @@
+# Dapr resources for the app. Same names as dapr/components/*.yaml (local dev), so the code
+# does not change; only hosts (k8s Service names) and secrets (k8s Secret) differ.
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: {{ .Values.dapr.config }}
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  tracing:
+    samplingRate: "0"   # no trace backend in the cluster yet (Jaeger/OTel in M5)
+  # Access control (wallet accepts escrow writes only from escrow-service) comes in step 6.
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  type: pubsub.redis
+  version: v1
+  metadata:
+    - {name: redisHost, value: "redis:6379"}
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: statestore
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  type: state.redis
+  version: v1
+  metadata:
+    - {name: redisHost, value: "redis:6379"}
+    - {name: actorStateStore, value: "true"}   # actors (negotiation) + workflows (buyer, escrow)
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: llm
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  type: conversation.openai
+  version: v1
+  metadata:
+    - name: key
+      secretKeyRef: {name: {{ .Values.secretName }}, key: GROQ_API_KEY}
+    - {name: model, value: {{ .Values.dapr.llm.model | quote }}}
+    - {name: endpoint, value: {{ .Values.dapr.llm.endpoint | quote }}}
+auth:
+  secretStore: kubernetes   # built-in Dapr secret store in k8s mode: reads k8s Secrets of this namespace
+scopes: {{- toYaml .Values.dapr.agents | nindent 2 }}
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: smtp
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  type: bindings.smtp
+  version: v1
+  metadata:
+    - {name: host, value: mailpit}
+    - {name: port, value: "1025"}
+    - {name: user, value: ""}
+    - {name: password, value: ""}
+    - {name: skipTLSVerify, value: "true"}
+    - {name: emailFrom, value: {{ .Values.dapr.emailFrom | quote }}}
+scopes: [escrow-service]   # only the escrow saga sends receipts

@@ -1,0 +1,4 @@
+k3s_channel: stable
+k3s_install_args: >-
+  --write-kubeconfig-mode 600
+  --disable metrics-server

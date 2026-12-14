@@ -1,0 +1,71 @@
+{{- /* One loop for all app services: ConfigMap (optional) + Service + Deployment with a Dapr sidecar. */}}
+{{- range $name, $svc := .Values.services }}
+{{- $port := $svc.port | default 8000 }}
+{{- if $svc.config }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-config
+  labels: {{- include "ab.labels" $ | nindent 4 }}
+data:
+  {{- range $k, $v := $svc.config }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ab.labels" $ | nindent 4 }}
+spec:
+  selector: {app: {{ $name }}}
+  ports: [{name: http, port: {{ $port }}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ab.labels" $ | nindent 4 }}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: {{ $name }}}}
+  template:
+    metadata:
+      labels: {app: {{ $name }}}
+      annotations:
+        checksum/values: {{ toJson $svc | sha256sum | trunc 16 }}   # values change → pod restarts
+        {{- if not $svc.noDapr }}
+        dapr.io/enabled: "true"
+        dapr.io/app-id: {{ $name }}
+        dapr.io/app-port: "{{ $port }}"
+        dapr.io/config: {{ $.Values.dapr.config }}
+        dapr.io/sidecar-cpu-request: "10m"
+        dapr.io/sidecar-memory-request: "32Mi"
+        dapr.io/sidecar-memory-limit: "256Mi"
+        {{- end }}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: app
+          image: "{{ $.Values.image.registry }}/{{ $svc.image }}:{{ $.Values.image.tag }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          ports: [{containerPort: {{ $port }}}]
+          {{- if $svc.config }}
+          envFrom: [{configMapRef: {name: {{ $name }}-config}}]
+          {{- end }}
+          env:
+            {{- range $k, $key := $svc.secretEnv }}
+            - name: {{ $k }}
+              valueFrom: {secretKeyRef: {name: {{ $.Values.secretName }}, key: {{ $key }}}}
+            {{- end }}
+            {{- range $k, $v := $svc.env }}
+            - {name: {{ $k }}, value: {{ $v | quote }}}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: {{ $svc.healthPath | default "/health" }}, port: {{ $port }}}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources: {{- toYaml (index $.Values.resources ($svc.size | default "small")) | nindent 12 }}
+{{- end }}

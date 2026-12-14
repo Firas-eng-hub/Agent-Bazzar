@@ -1,0 +1,14 @@
+- name: Base packages (python3-kubernetes is needed by kubernetes.core modules)
+  ansible.builtin.apt:
+    name: [curl, ca-certificates, python3-kubernetes, python3-yaml]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Kernel settings for Kubernetes
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-agentbazaar.conf
+    reload: true
+  loop: "{{ sysctl_settings | dict2items }}"

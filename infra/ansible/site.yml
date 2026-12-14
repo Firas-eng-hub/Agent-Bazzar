@@ -1,0 +1,10 @@
+- name: AgentBazaar platform
+  hosts: k3s
+  become: true
+  vars:
+    kube_user: "{{ lookup('env', 'USER') }}"
+  roles:
+    - common
+    - k3s
+    - helm
+    - dapr

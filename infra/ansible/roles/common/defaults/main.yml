@@ -1,0 +1,5 @@
+sysctl_settings:
+  vm.swappiness: 10                      # 7.2 GB RAM: use swap only as a last resort
+  fs.inotify.max_user_instances: 512     # many pods watch files
+  fs.inotify.max_user_watches: 524288
+  net.ipv4.ip_forward: 1                 # pod networking

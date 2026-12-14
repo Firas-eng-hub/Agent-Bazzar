@@ -1,0 +1,42 @@
+- name: Download the k3s installer
+  ansible.builtin.get_url:
+    url: https://get.k3s.io
+    dest: /usr/local/bin/k3s-install.sh
+    mode: "0755"
+
+- name: Install k3s (skipped if already installed)
+  ansible.builtin.command: /usr/local/bin/k3s-install.sh {{ k3s_install_args }}
+  args:
+    creates: /usr/local/bin/k3s
+  environment:
+    INSTALL_K3S_CHANNEL: "{{ k3s_channel }}"
+
+- name: k3s service is running and enabled
+  ansible.builtin.systemd:
+    name: k3s
+    state: started
+    enabled: true
+
+- name: Wait until the node is Ready
+  ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=180s
+  changed_when: false
+
+- name: ~/.kube exists for {{ kube_user }}
+  ansible.builtin.file:
+    path: "/home/{{ kube_user }}/.kube"
+    state: directory
+    owner: "{{ kube_user }}"
+    mode: "0700"
+
+- name: Copy kubeconfig for {{ kube_user }}
+  ansible.builtin.copy:
+    src: /etc/rancher/k3s/k3s.yaml
+    dest: "/home/{{ kube_user }}/.kube/config"
+    remote_src: true
+    owner: "{{ kube_user }}"
+    mode: "0600"
+- name: Point kubectl/helm at the user kubeconfig
+  ansible.builtin.lineinfile:
+    path: "/home/{{ kube_user }}/.bashrc"
+    line: 'export KUBECONFIG="$HOME/.kube/config"'
+    owner: "{{ kube_user }}"

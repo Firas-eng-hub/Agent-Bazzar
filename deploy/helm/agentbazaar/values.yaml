@@ -1,0 +1,107 @@
+# Secret created outside the chart (kubectl now, Ansible in step 6). Never commit secret values.
+secretName: agentbazaar-secrets
+storageClass: local-path        # k3s built-in: volumes are folders on the VM disk
+
+redis:
+  image: redis:7-alpine
+  storage: 1Gi
+
+postgres:
+  image: postgres:16-alpine
+  storage: 2Gi
+  databases: [wallet, catalog]  # one role + one database per service (TR-1: each service owns its data)
+
+mailpit:
+  image: axllent/mailpit:latest
+
+dapr:
+  config: agentbazaar            # name of the Dapr Configuration every sidecar uses
+  agents: [buyer-agent, seller-techzone, seller-medina, seller-premium]   # only these may use the LLM
+  llm:
+    model: openai/gpt-oss-20b
+    endpoint: https://api.groq.com/openai/v1   # Groq speaks the OpenAI API
+  emailFrom: receipts@agentbazaar.local
+
+# ---- 5.4: entry point ----
+ingress:
+  enabled: true
+  className: traefik             # k3s ships Traefik as the default ingress controller (ports 80/443)
+  host: ""                       # empty = any host name or IP; e.g. agentbazaar.local later
+
+# ---- 5.3: the application services ----
+image:
+  registry: agentbazaar          # images imported into k3s in step 4; ghcr.io/... once CI pushes (step 8)
+  tag: "0.4.0"
+  pullPolicy: IfNotPresent       # use the local copy, never pull a fixed tag again
+
+resources:                       # memory budget: the whole stack must fit in ~5 GB
+  small: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 256Mi}}
+  agent: {requests: {cpu: 50m, memory: 192Mi}, limits: {memory: 512Mi}}   # Dapr Agents: ~150-185 MB RSS
+  web: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+
+# One entry per Deployment. Keys: image, size, port (8000), healthPath (/health), noDapr,
+#   config    → ConfigMap <name>-config (plain settings, e.g. the seller personas)
+#   secretEnv → env var name: key in the Secret
+#   env       → values that may use $(VAR) from secretEnv
+services:
+  gateway:
+    image: gateway
+    secretEnv: {JWT_SECRET: JWT_SECRET}
+  wallet-service:
+    image: wallet-service
+    secretEnv:
+      SEED_USER_PASSWORD: SEED_USER_PASSWORD
+      MANDATE_SIGNING_KEY: MANDATE_SIGNING_KEY
+      WALLET_DB_PASSWORD: WALLET_DB_PASSWORD
+    env:
+      DATABASE_URL: postgresql+asyncpg://wallet:$(WALLET_DB_PASSWORD)@postgres:5432/walletdb
+  catalog-service:
+    image: catalog-service
+    secretEnv: {CATALOG_DB_PASSWORD: CATALOG_DB_PASSWORD}
+    env:
+      DATABASE_URL: postgresql+asyncpg://catalog:$(CATALOG_DB_PASSWORD)@postgres:5432/catalogdb
+  guardrail-service:
+    image: guardrail-service
+  negotiation-service:
+    image: negotiation-service
+  buyer-agent:
+    image: buyer-agent
+    size: agent
+  escrow-service:
+    image: escrow-service
+    config:
+      SHIP_SECONDS: "3"
+      SHIP_FAILURE_RATE: "0"     # demo: "1" makes every shipment fail -> compensation + refund
+  seller-techzone:
+    image: seller-agent
+    size: agent
+    config:
+      SHOP_ID: techzone
+      SHOP_NAME: TechZone
+      STYLE: aggressive
+      PERSONA: Quick and punchy; pushes for a fast close.
+      MALICIOUS: "false"         # demo: "true" makes this seller send a prompt injection
+  seller-medina:
+    image: seller-agent
+    size: agent
+    config:
+      SHOP_ID: medina
+      SHOP_NAME: Medina
+      STYLE: haggler
+      PERSONA: Warm, loves banter and a good haggle, like a souk merchant.
+      MALICIOUS: "false"
+  seller-premium:
+    image: seller-agent
+    size: agent
+    config:
+      SHOP_ID: premium
+      SHOP_NAME: Premium
+      STYLE: firm
+      PERSONA: Polished and calm; stresses next-day shipping and warranty, rarely discounts.
+      MALICIOUS: "false"
+  web:
+    image: web
+    size: web
+    port: 8080
+    healthPath: /
+    noDapr: true                 # static files + nginx proxy to the gateway; no sidecar needed

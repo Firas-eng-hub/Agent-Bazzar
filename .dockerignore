@@ -7,3 +7,7 @@
 .git
 docs
 deploy
+**/node_modules
+**/dist
+**/.dapr
+.env

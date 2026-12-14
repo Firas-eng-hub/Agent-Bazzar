@@ -1,0 +1,22 @@
+{{- /* One entry point: Traefik (k3s built-in) → web. nginx in web proxies /api/ to the gateway, so the gateway stays internal. */}}
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: agentbazaar
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - {{- with .Values.ingress.host }}
+      host: {{ . }}
+      {{- end }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port: {number: {{ .Values.services.web.port }}}
+{{- end }}

@@ -1,0 +1,3 @@
+dapr_version: "1.19.2"          # same runtime as local dev (dapr --version)
+dapr_namespace: dapr-system
+kubeconfig_path: "/home/{{ kube_user }}/.kube/config"   # readable by you and by root (k3s role made it)

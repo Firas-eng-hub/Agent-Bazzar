@@ -1,0 +1,10 @@
+- name: Download the Helm installer
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+    dest: /usr/local/bin/get-helm.sh
+    mode: "0755"
+
+- name: Install Helm (skipped if already installed)
+  ansible.builtin.command: /usr/local/bin/get-helm.sh
+  args:
+    creates: /usr/local/bin/helm

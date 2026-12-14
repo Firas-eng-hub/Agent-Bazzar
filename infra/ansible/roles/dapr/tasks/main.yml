@@ -1,0 +1,34 @@
+- name: Add the Dapr Helm repository
+  kubernetes.core.helm_repository:
+    name: dapr
+    repo_url: https://dapr.github.io/helm-charts
+
+- name: Install the Dapr control plane
+  kubernetes.core.helm:
+    name: dapr
+    chart_ref: dapr/dapr
+    chart_version: "{{ dapr_version }}"
+    release_namespace: "{{ dapr_namespace }}"
+    create_namespace: true
+    kubeconfig: "{{ kubeconfig_path }}"
+    update_repo_cache: true
+    wait: true
+    timeout: 5m
+    values:
+      global:
+        ha:
+          enabled: false          # 1 replica of each pod: we have one VM and 7.2 GB RAM
+        mtls:
+          enabled: true           # sidecar-to-sidecar encryption + identities (needed for the ACL)
+        logAsJson: true           # structured logs for Loki (M5)
+
+- name: Every Dapr control-plane pod is Ready
+  kubernetes.core.k8s_info:
+    kind: Pod
+    namespace: "{{ dapr_namespace }}"
+    kubeconfig: "{{ kubeconfig_path }}"
+    wait: true
+    wait_condition:
+      type: Ready
+      status: "True"
+    wait_timeout: 300

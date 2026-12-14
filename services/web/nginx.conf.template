@@ -1,0 +1,17 @@
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+
+    location /api/ {
+        proxy_pass ${GATEWAY_URL}/;           # trailing / strips the /api prefix, like Vite's rewrite
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;   # WebSocket upgrade for /api/live
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 1h;                # keep the live socket open
+    }
+
+    location / {
+        try_files $uri /index.html;
+    }
+}
