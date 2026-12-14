@@ -129,19 +129,29 @@ jobs:
           labels: org.opencontainers.image.source=https://github.com/Firas-eng-hub/Agent-Bazzar
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
-      - name: Trivy report (CRITICAL + HIGH, informational)
+      - name: Trivy report (CVEs, CRITICAL + HIGH, informational)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          scanners: vuln
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "0"
-      - name: Trivy gate (fail on any fixable CRITICAL)
+      - name: Trivy CVE gate (fail on any fixable CRITICAL, whole image incl. Python packages)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          scanners: vuln
           severity: CRITICAL
           ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+      - name: Trivy secret gate (our code only; third-party packages in /app/.venv are skipped)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          scanners: secret
+          skip-dirs: /app/.venv               # e.g. the anthropic SDK's docs look like GCP keys (8.3)
           exit-code: "1"
           skip-setup-trivy: true
       - name: Log in to GHCR

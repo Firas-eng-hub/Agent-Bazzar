@@ -7,6 +7,10 @@ COPY services/web/ ./
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine
+# The base image lags behind Alpine security fixes (Trivy, step 8.3: CRITICAL CVE in brotli-libs).
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY --from=build /web/dist /usr/share/nginx/html
 COPY services/web/nginx.conf.template /etc/nginx/templates/default.conf.template
 ENV GATEWAY_URL=http://gateway:8000
