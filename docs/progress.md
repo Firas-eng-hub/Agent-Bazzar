@@ -1339,7 +1339,7 @@ Design choices:
 - `concurrency` + `cancel-in-progress`: a newer push to the same branch cancels the older run (saves runners).
 - `paths-ignore: docs/**, **/*.md`: a commit that only changes documentation does not run CI.
 - Tests need no infrastructure: SQLite (aiosqlite) and fakes instead of Postgres, Redis and Dapr.
-- Actions pinned to their current major versions: `actions/checkout@v7`, `astral-sh/setup-uv@v10`, `actions/setup-node@v7`.
+- Actions pinned to their current versions: `actions/checkout@v7`, `actions/setup-node@v7`, `astral-sh/setup-uv@v10.4.2`.
 
 Local run before the first push (Claude), so CI starts green:
 ```bash
@@ -1352,3 +1352,14 @@ scripts/test-all.sh
 #   tsc (web): ok
 docker run --rm -v "$PWD":/repo -w /repo rhysd/actionlint:latest -no-color   # no findings (exit 0)
 ```
+
+### 8.1 First run (student) ❌ → fixed (Claude)
+```
+Prepare all required actions
+Error: Unable to resolve action `astral-sh/setup-uv@v10`, unable to find version `v10`
+```
+**Cause:** `actions/checkout` and `actions/setup-node` publish a moving major tag (`v7`), but `astral-sh/setup-uv`
+publishes **only full version tags** (`v10.4.2`). Checked with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`:
+`setup-uv@v10` → 404, `setup-uv@v10.4.2` → found, `checkout@v7` and `setup-node@v7` → found.
+**Fix:** `astral-sh/setup-uv@v10.4.2` (3 places). actionlint: no findings. Lesson: check that a tag exists before
+pinning an action to it (actionlint does not check remote tags).
