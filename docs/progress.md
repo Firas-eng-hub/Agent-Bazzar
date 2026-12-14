@@ -7,6 +7,11 @@ Evidence log for milestone M4. Every command that was run is recorded with its r
 
 ## Step 0 — VM preflight (2026-12-09)
 
+**What step 0 is about.** M1–M3 ran the whole system on a laptop-style setup: `dapr run -f .` started every service as
+a local process next to Docker containers. M4 moves it onto a real platform, Kubernetes, on one small VM (6 vCPU,
+7.2 GB RAM, 50 GB disk). Before installing anything we check that the VM can take it: how much disk and RAM are free,
+and whether anything already holds the ports a Kubernetes ingress needs (80/443). Apache did, so it was disabled.
+
 ### 0.1 Check the VM
 ```bash
 df -h /            # 50G total, 34G used, 14G free (72%)
@@ -57,6 +62,11 @@ Undo if ever needed: `sudo systemctl enable --now apache2`.
 ---
 
 ## Step 1 — Install Ansible
+
+**What step 1 is about.** ARCHITECTURE §9.4 asks that "one command builds the whole platform". Typing install commands
+by hand works once, but nobody can repeat it exactly on a new VM, and nobody can review it. **Ansible** turns the
+setup into code: a playbook says *what* the machine should look like, and running it again changes nothing if the
+machine already matches (idempotency). Step 1 installs Ansible itself and checks it can act on this VM with sudo.
 
 ### 1b. Ansible + collections (student)
 ```bash
@@ -152,6 +162,11 @@ works, privilege escalation (sudo) works with the password prompt.
 ---
 
 ## Step 2 — Playbook: common + k3s + helm
+
+**What step 2 is about.** With Ansible ready, the first roles build the foundation: `common` (base packages, kernel
+settings for Kubernetes), `k3s` (a lightweight Kubernetes distribution: one binary, ~500 MB of RAM, with Traefik
+included) and `helm` (the package manager for Kubernetes). At the end of this step the VM is a one-node Kubernetes
+cluster, and running the playbook a second time proves it is idempotent (`changed=0`).
 
 ### 2a–2h. Files (student) — attempt 1
 ```bash
@@ -259,6 +274,12 @@ a second run changes nothing.
 
 ## Step 3 — Dapr control plane on k3s
 
+**What step 3 is about.** Our services do not talk to Redis, each other or the LLM directly: they talk to their Dapr
+sidecar. Locally, `dapr init` provided that runtime. In Kubernetes, Dapr has a **control plane** (operator, sidecar
+injector, Sentry for mTLS certificates, placement and scheduler for actors and workflows) that injects a `daprd`
+sidecar into every app pod. Step 3 installs it with Ansible (role `dapr`, Helm chart), with mTLS on, because step 6
+relies on the identities it gives each app.
+
 ### 3a–3d. Files (student)
 ```bash
 ! mkdir -p ~/microservices/agentbazaar/infra/ansible/roles/dapr/{tasks,defaults}
@@ -339,6 +360,12 @@ Notes:
 
 ## Step 4 — Build the images and load them into k3s
 
+**What step 4 is about.** Kubernetes runs containers, not Python folders: every service needs an image. The 8 Python
+services already had a Dockerfile; the web UI did not, so it got one (nginx serving the React build and proxying
+`/api/` to the gateway). We build the 9 images (`seller-agent` is one image for the 3 shops) and, since there is no
+registry yet, import them straight into k3s's container store (containerd). A real registry (GHCR) comes with CI in
+step 8.
+
 ### 4a. `.dockerignore` (Claude)
 Appended to `agentbazaar/.dockerignore`:
 ```
@@ -415,6 +442,12 @@ df -h /                     # 36G used, 12G free (77%)
 ---
 
 ## Step 5 — Helm chart `deploy/helm/agentbazaar/`
+
+**What step 5 is about.** The platform is ready; now the application must be described for Kubernetes: 11 Deployments,
+their Services, Redis, Postgres, Mailpit, the Dapr components and the entry point. Writing ~40 YAML files by hand would
+repeat the same block 11 times. A **Helm chart** writes it once as templates and keeps every setting in one file,
+`values.yaml`. Step 5 builds the chart in four stages, each installed and checked before the next: infrastructure
+(5.1), Dapr components (5.2), the services (5.3), and the Ingress that lets a browser in (5.4).
 
 Plan: 5.1 skeleton + Secret + Redis/Postgres/Mailpit · 5.2 Dapr components · 5.3 the 9 services · 5.4 Ingress.
 
@@ -559,6 +592,13 @@ Screenshot: `docs/evidence/m4/step5-2-dapr-components.png`. **5.2 done** (compon
 really tested, when the sidecars start in 5.3).
 
 ### 5.3 The application services (files written by Claude)
+
+**What 5.3 is about.** The infrastructure and the Dapr components are in place but nothing uses them yet. 5.3 adds the
+11 application pods. Instead of 11 copies of the same Deployment, one loop in `templates/services.yaml` reads the
+`services:` list in `values.yaml`; each entry becomes a Deployment with a Dapr sidecar (except web), a Service and,
+if needed, a ConfigMap. This is the moment that shows whether the code written for `dapr run` works unchanged in
+Kubernetes.
+
 - `values.yaml` + `image` (registry `agentbazaar`, tag `0.4.0`, `IfNotPresent`), `resources` presets
   (small 96Mi→256Mi, agent 192Mi→512Mi, web 16Mi→64Mi) and `services:` — 11 Deployments:
   gateway, wallet-service, catalog-service, guardrail-service, negotiation-service, buyer-agent, escrow-service,
@@ -647,6 +687,12 @@ so no profile change was made.
 Watch item: disk is back at 84% (kubelet GC starts at 85%); images used by running pods are safe.
 
 ### 5.4a End-to-end purchase in k3s (student) ✅
+
+**What 5.4a is about.** Pods that are "Running" only prove that the processes started. The real question is whether a
+purchase still works: login, mandate signature, three negotiations in parallel through actors and the LLM, the buyer
+workflow choosing the best deal, the escrow saga moving money, and the receipt email. We run the same end-to-end
+script as in M3, now against the cluster.
+
 ```bash
 kubectl port-forward -n agentbazaar svc/gateway 8000:8000          # terminal 1
 GATEWAY_URL=http://localhost:8000 scripts/smoke.sh                 # terminal 2
@@ -679,6 +725,11 @@ they come from deterministic code ("the LLM proposes, deterministic code decides
 higher Groq tier or a lighter model.
 
 ### 5.4b Ingress (file written by Claude)
+
+**What 5.4b is about.** So far the app was only reachable through `kubectl port-forward`, a developer tunnel. Users
+need one stable entry point. k3s ships **Traefik** as its ingress controller on ports 80/443; an **Ingress** resource
+tells it where to send traffic. Only the web UI is exposed: the backend services stay private inside the cluster.
+
 - `templates/ingress.yaml`: one Ingress `agentbazaar`, class `traefik` (k3s built-in, ports 80/443), path `/` → Service
   `web:8080`. The browser only talks to web; nginx in web proxies `/api/` to the gateway, so the gateway and all
   other services stay internal (ClusterIP only).
@@ -743,9 +794,16 @@ used from the browser through a single Ingress.
 
 ## Step 6 — Security
 
+**What step 6 is about.** The app works, but inside the cluster every pod could call every other pod, read every key
+in Redis, and the secrets were created by hand. Step 6 applies **least privilege** at three levels: who may call the
+wallet (6a), where secrets come from (6b), and which component each sidecar may load (6c).
+
 ### 6a. Dapr access control on wallet-service (files written by Claude)
-Goal (ARCHITECTURE §8, rule "money moves only through the escrow saga"): only escrow-service may call the wallet's
-money routes, and every other caller only gets what it needs. The policy is checked by the **callee's sidecar** using
+
+**What 6a is about.** The most important rule of the project is "money moves only through the escrow saga". Until now
+it was enforced by one check *inside* wallet-service, which trusts a header (`dapr-caller-app-id`) that a pod could
+write itself. 6a moves the rule into the platform: only escrow-service may call the wallet's money routes, and every
+other caller only gets what it needs. The policy is checked by the **callee's sidecar** using
 the caller's **mTLS identity** (SPIFFE id issued by Dapr Sentry), so a pod cannot pretend to be escrow-service.
 
 Who calls wallet-service (from the code, `grep wallet_app_id`):
@@ -1012,3 +1070,83 @@ email).
 
 **Step 6 summary:** wallet money routes protected by the Dapr ACL with mTLS identities (6a), secrets in Ansible Vault and
 created by the playbook (6b), components scoped to the apps that use them (6c).
+
+---
+
+## Step 7 — Argo CD + GitOps
+
+**What step 7 is about.** Until now every change was deployed by a person running `helm upgrade` (push model).
+With **GitOps**, git is the single source of truth: Argo CD runs *inside* the cluster, watches the repo, and makes
+the cluster match what is in `main` (pull model). A change is deployed by pushing a commit; a manual change in the
+cluster (`kubectl edit`, `kubectl scale`) is reverted automatically (self-heal); every deployment is a git commit
+(history, review, rollback with `git revert`). In step 8, CI will push new image tags to git and Argo CD will deploy
+them (ARCHITECTURE §9.3: "bump image tag in deploy/gitops → ArgoCD auto-syncs to k3s").
+
+Plan: 7.0 free disk · 7.1 install Argo CD with Ansible · 7.2 hand the running app over from the Helm CLI to Argo CD ·
+7.3 GitOps demo (deploy by commit, self-heal).
+
+### 7.0–7.1 Files (written by Claude)
+
+| File | Content |
+|---|---|
+| `infra/ansible/roles/argocd/defaults/main.yml` | chart `argo/argo-cd` 10.20.11 (Argo CD v3.6.6), namespace `argocd`, UI host `argocd.<VM IP>.nip.io` |
+| `infra/ansible/roles/argocd/tasks/main.yml` | Helm repo · install Argo CD (slim) · apply `deploy/gitops/root.yaml` · print where to log in |
+| `deploy/gitops/root.yaml` | **app-of-apps root**: the only Application created by hand; it deploys every Application file in `deploy/gitops/apps/` |
+| `deploy/gitops/apps/agentbazaar.yaml` | Application `agentbazaar`: chart `deploy/helm/agentbazaar` from `main` → namespace `agentbazaar`, automated sync with `prune` + `selfHeal`, `releaseName: agentbazaar` (same labels as today, so no pod restarts) |
+| `infra/ansible/site.yml` | + role `argocd` (tag `argocd`), after `secrets`: on a new VM the Secret exists before Argo CD starts the app |
+
+Slim install (RAM budget): no Dex (no SSO, local `admin` only), no notifications controller, ApplicationSet
+controller at 0 replicas, one replica of each component, memory limits (controller 768Mi, repo-server 384Mi, server
+256Mi, redis 128Mi). `server.insecure: true`: Argo CD serves plain HTTP inside the cluster and Traefik is the entry
+point, like for the app. The UI host uses **nip.io**: `argocd.192.168.74.128.nip.io` resolves to `192.168.74.128`, so
+no `/etc/hosts` edit is needed. The repo is public, so Argo CD needs no git credentials.
+```bash
+ansible-playbook site.yml --syntax-check                    # playbook: site.yml
+helm template argocd argo/argo-cd --version 10.20.11 ...    # 4 Deployments + 1 StatefulSet; images quay.io/argoproj/argocd:v3.6.6,
+                                                            #   ecr-public.aws.com/docker/library/redis:8.6.4-alpine
+getent hosts argocd.192.168.74.128.nip.io                   # 192.168.74.128
+```
+
+**Disk check before installing:** `df -h /` = 84% used, 7.6G free. The kubelet starts **evicting pods** when the image
+disk has less than 15% free (`imagefs.available<15%`, about 7.4G here). The Argo CD images (~600–700 MB in containerd)
+would cross that line, so disk must be freed first (7.0).
+
+### 7.0 Free disk before Argo CD (Claude, no sudo) ✅
+
+**What 7.0 is about.** The disk was at 84%, one step away from the kubelet's eviction line (less than 15% free →
+pods evicted). The biggest waste was duplicates: every app image existed twice, once in Docker (where it was built)
+and once in k3s's containerd (where it runs). Only the k3s copy is needed to run the app.
+
+Breakdown first (`du`, `docker system df -v`, `snap list --all`): system `/usr` 6.1G · home 12.5G · snaps 4.1G (1.76G of
+old disabled revisions) · Docker ~9G (images 4.8G, `trivy-cache` volume 2G) · k3s ~5G · logs + apt cache ~1G.
+```bash
+df -h /                                                # before: 40G used, 7.6G free, 84%
+docker rmi $(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^agentbazaar/')   # 9 app images (Docker copies)
+docker volume rm trivy-cache                           # 2G Trivy vulnerability DB cache (re-downloaded when needed)
+docker rm dapr_zipkin && docker rmi openzipkin/zipkin:latest   # dev tracing container + image (dapr init recreates it)
+docker image prune -f
+df -h /                                                # after: 36G used, 12G free, 76%
+kubectl get pods -n agentbazaar                        # still 10 × 2/2 + 4 × 1/1: the k3s copies are untouched
+```
+
+| | Before | After |
+|---|---|---|
+| Disk used | 84% (7.6G free) | **76% (12G free)** |
+| App pods | all Running | all Running (no restart) |
+
+Then, outside the project (Claude, approved by the student): an unused local tool (1.3G), two old Claude Code versions
+(~570M) and an old Playwright browser build (283M) → **71% used, 14G free**.
+
+Consequence: building images on this VM now starts from scratch. In step 8 the images are built by GitHub Actions and
+pushed to GHCR, so the VM no longer needs a local Docker copy.
+
+### 7.0 Free disk (student) ✅
+```bash
+docker rmi $(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^agentbazaar/')   # Docker copies of our 9 images
+docker rmi openzipkin/zipkin:latest                                                     # dev tracing only
+docker image prune -f
+df -h /          # before: 40G used, 7.6G free, 84% · after: 34G used, 14G free, 71%
+kubectl get pods -n agentbazaar      # unchanged: 10 × 2/2, 4 × 1/1
+```
+The app kept running: Kubernetes uses the copies in k3s's own image store (containerd, imported in 4d), not Docker's.
+From step 8 on, images are built by CI and pulled from a registry, so this VM no longer needs to keep Docker copies.

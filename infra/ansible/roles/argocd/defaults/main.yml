@@ -1,0 +1,5 @@
+argocd_chart_version: "10.20.11"   # Argo CD v3.6.6
+argocd_namespace: argocd
+# UI host: nip.io resolves <name>.<ip>.nip.io to <ip>, so no /etc/hosts edit is needed.
+argocd_host: "argocd.{{ ansible_default_ipv4.address }}.nip.io"
+gitops_root_app: "{{ playbook_dir }}/../../deploy/gitops/root.yaml"

@@ -1,0 +1,18 @@
+# App-of-apps root: the only Application created by hand (by Ansible, role argocd).
+# It watches deploy/gitops/apps/ in git; every Application file added there is deployed by Argo CD.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Firas-eng-hub/Agent-Bazzar.git
+    targetRevision: main
+    path: deploy/gitops/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}

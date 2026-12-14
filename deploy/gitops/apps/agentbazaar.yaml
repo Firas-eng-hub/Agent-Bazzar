@@ -1,0 +1,22 @@
+# The application: the Helm chart in deploy/helm/agentbazaar, rendered and applied by Argo CD.
+# A change pushed to main (values.yaml, a template, later the image tag bumped by CI) is synced automatically.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agentbazaar
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Firas-eng-hub/Agent-Bazzar.git
+    targetRevision: main
+    path: deploy/helm/agentbazaar
+    helm:
+      releaseName: agentbazaar        # same name as the old CLI release: identical labels, no pod restarts
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: agentbazaar
+  syncPolicy:
+    automated:
+      prune: true                     # a resource removed from git is removed from the cluster
+      selfHeal: true                  # a manual change in the cluster is reverted to what git says

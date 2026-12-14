@@ -10,3 +10,4 @@
     - {role: helm, tags: [helm]}
     - {role: dapr, tags: [dapr]}
     - {role: secrets, tags: [secrets]}   # needs --ask-vault-pass
+    - {role: argocd, tags: [argocd]}     # Argo CD + app-of-apps (after secrets: the app needs them)

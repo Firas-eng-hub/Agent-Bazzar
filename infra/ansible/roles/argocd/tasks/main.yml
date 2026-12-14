@@ -1,0 +1,48 @@
+- name: Add the Argo Helm repository
+  kubernetes.core.helm_repository:
+    name: argo
+    repo_url: https://argoproj.github.io/argo-helm
+
+- name: Install Argo CD (slim, one replica each)
+  kubernetes.core.helm:
+    name: argocd
+    chart_ref: argo/argo-cd
+    chart_version: "{{ argocd_chart_version }}"
+    release_namespace: "{{ argocd_namespace }}"
+    create_namespace: true
+    kubeconfig: "{{ kubeconfig_path }}"
+    update_repo_cache: true
+    wait: true
+    timeout: 10m
+    values:
+      global:
+        domain: "{{ argocd_host }}"
+      configs:
+        params:
+          server.insecure: true          # plain HTTP inside the cluster; Traefik is the entry point
+      dex: {enabled: false}              # no SSO: local admin user only
+      notifications: {enabled: false}    # no Slack/e-mail notifications
+      applicationSet: {replicas: 0}      # app-of-apps uses plain Applications, no ApplicationSets
+      server:
+        ingress:
+          enabled: true
+          ingressClassName: traefik
+        resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
+      repoServer:
+        resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+      controller:
+        resources: {requests: {cpu: 50m, memory: 192Mi}, limits: {memory: 768Mi}}
+      redis:
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+
+- name: Bootstrap the app-of-apps (Argo CD now deploys everything under deploy/gitops/apps)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ kubeconfig_path }}"
+    state: present
+    src: "{{ gitops_root_app }}"
+
+- name: Where to log in
+  ansible.builtin.debug:
+    msg: >-
+      Argo CD UI: http://{{ argocd_host }}/  user admin, password:
+      kubectl -n {{ argocd_namespace }} get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
