@@ -6,9 +6,32 @@ metadata:
   name: {{ .Values.dapr.config }}
   labels: {{- include "ab.labels" . | nindent 4 }}
 spec:
-  tracing:
-    samplingRate: "0"   # no trace backend in the cluster yet (Jaeger/OTel in M5)
-  # Access control (wallet accepts escrow writes only from escrow-service) comes in step 6.
+  {{- include "ab.daprTracing" . | nindent 2 }}
+{{- range $callee, $callers := .Values.dapr.acl }}
+---
+# Access control for calls INTO {{ $callee }} (step 6a): default deny, allow-list per caller app-id.
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: {{ $callee }}-config
+  labels: {{- include "ab.labels" $ | nindent 4 }}
+spec:
+  {{- include "ab.daprTracing" $ | nindent 2 }}
+  accessControl:
+    defaultAction: deny          # callers not listed below: denied
+    trustDomain: public
+    policies:
+      {{- range $caller, $ops := $callers }}
+      - appId: {{ $caller }}
+        defaultAction: deny      # operations not listed: denied
+        trustDomain: public
+        namespace: {{ $.Release.Namespace }}
+        operations:
+          {{- range $ops }}
+          - {name: {{ .path }}, httpVerb: {{ toJson .verbs }}, action: allow}
+          {{- end }}
+      {{- end }}
+{{- end }}
 ---
 apiVersion: dapr.io/v1alpha1
 kind: Component
@@ -20,6 +43,8 @@ spec:
   version: v1
   metadata:
     - {name: redisHost, value: "redis:6379"}
+# only publishers + subscribers of events load it
+scopes: {{- toYaml .Values.dapr.pubsubApps | nindent 2 }}
 ---
 apiVersion: dapr.io/v1alpha1
 kind: Component
@@ -32,6 +57,7 @@ spec:
   metadata:
     - {name: redisHost, value: "redis:6379"}
     - {name: actorStateStore, value: "true"}   # actors (negotiation) + workflows (buyer, escrow)
+scopes: {{- toYaml .Values.dapr.stateApps | nindent 2 }}
 ---
 apiVersion: dapr.io/v1alpha1
 kind: Component

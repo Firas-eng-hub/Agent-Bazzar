@@ -3,14 +3,16 @@
 # approve its mandate, let the buyer agent negotiate with every matching shop in parallel,
 # then follow the escrow saga to its end.
 #   scripts/smoke.sh [maxAmount] [minRamGb]     e.g. scripts/smoke.sh 1500 16
+#   SMOKE_EMAIL=buyer2@agentbazaar.local scripts/smoke.sh   (second demo buyer, 2000 TND)
 set -euo pipefail
 GW=${GATEWAY_URL:-http://localhost:8000}
 MAX=${1:-1500}
 RAM=${2:-16}
 PASSWORD=${SEED_USER_PASSWORD:-demo1234}
+EMAIL=${SMOKE_EMAIL:-buyer@agentbazaar.local}
 
 TOKEN=$(curl -sf -X POST "$GW/auth/login" -H 'content-type: application/json' \
-  -d "{\"email\":\"buyer@agentbazaar.local\",\"password\":\"$PASSWORD\"}" | jq -r .accessToken)
+  -d "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}" | jq -r .accessToken)
 AUTH="Authorization: Bearer $TOKEN"
 get() { curl -sf "$GW$1" -H "$AUTH"; }
 echo "balance before: $(get /wallet | jq -r .balance.amount) TND"

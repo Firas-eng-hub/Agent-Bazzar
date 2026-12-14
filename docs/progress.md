@@ -738,3 +738,277 @@ Observations for the report:
 
 **Step 5 done:** the full application (11 services + Redis, Postgres, Mailpit) runs in k3s from one Helm chart and is
 used from the browser through a single Ingress.
+
+---
+
+## Step 6 — Security
+
+### 6a. Dapr access control on wallet-service (files written by Claude)
+Goal (ARCHITECTURE §8, rule "money moves only through the escrow saga"): only escrow-service may call the wallet's
+money routes, and every other caller only gets what it needs. The policy is checked by the **callee's sidecar** using
+the caller's **mTLS identity** (SPIFFE id issued by Dapr Sentry), so a pod cannot pretend to be escrow-service.
+
+Who calls wallet-service (from the code, `grep wallet_app_id`):
+
+| Caller | Operations it needs |
+|---|---|
+| gateway | `POST /auth/verify`, `GET /wallets/*`, `POST /mandates`, `GET /mandates/*`, `POST /mandates/*/approve` |
+| guardrail-service | `GET /mandates/public-key` |
+| escrow-service | `GET/POST /escrow/*` (lock, release, refund), `GET /users/*` (email for the receipt) |
+| everyone else | nothing |
+
+Files:
+- `values.yaml` → `dapr.acl.wallet-service`: the table above as an allow-list (caller → path + verbs).
+- `templates/dapr.yaml` → for each callee in `dapr.acl`, a Configuration `<callee>-config` with
+  `accessControl: defaultAction: deny`, one policy per caller (`defaultAction: deny`, listed operations `allow`,
+  `trustDomain: public`, `namespace: agentbazaar`).
+- `templates/_helpers.tpl` → `ab.daprTracing`: tracing block shared by both Configurations.
+- `templates/services.yaml` → a service listed in `dapr.acl` gets `dapr.io/config: <name>-config`
+  (wallet-service → `wallet-service-config`); the other 9 keep `agentbazaar`.
+- `scripts/acl-check.sh` → calls wallet-service **through each caller's own sidecar**
+  (`kubectl exec` + `localhost:3500/v1.0/invoke/wallet-service/...`) and says who answered: `dapr-acl` (denied by the
+  sidecar) or `app` (the call reached wallet-service).
+```bash
+helm lint deploy/helm/agentbazaar                     # 0 chart(s) failed
+helm template ... | kubectl apply --dry-run=server -f -   # configuration.dapr.io/wallet-service-config created (server dry run)
+```
+
+**Why a separate Configuration:** Dapr checks the policy on the side that *receives* the call. Every sidecar reads
+one Configuration, so the wallet's rules go in their own `wallet-service-config`, used only by wallet-service. If they
+were in the shared `agentbazaar` Configuration, every service would deny every call not on the wallet's list.
+
+**Why the old header check is not enough:** wallet-service's `escrow_only` reads the `dapr-caller-app-id` header.
+It works when calls go through Dapr, but a pod could reach `wallet-service:8000` directly and send that header itself.
+The ACL relies on the caller's mTLS certificate instead, which only Dapr Sentry can issue. The header check stays in
+the code as a second layer (defense in depth) and for local dev (`dapr run` has no mTLS, so no ACL there).
+
+**Baseline before the policy** (Claude, `scripts/acl-check.sh` on revision 7):
+```
+caller             verb  path                      result
+escrow-service     POST  /escrow/lock           -> 422 by app      (expected 422) OK
+escrow-service     GET   /users/u42             -> 200 by app      (expected 200) OK
+gateway            GET   /wallets/u42           -> 200 by app      (expected 200) OK
+guardrail-service  GET   /mandates/public-key   -> 200 by app      (expected 200) OK
+gateway            POST  /escrow/lock           -> 403 by app      (expected 403) OK
+buyer-agent        POST  /escrow/release        -> 403 by app      (expected 403) OK
+seller-techzone    POST  /escrow/release        -> 403 by app      (expected 403) OK
+buyer-agent        GET   /wallets/u42           -> 200 by app      (expected 403) FAIL
+guardrail-service  GET   /wallets/u42           -> 200 by app      (expected 403) FAIL
+```
+Before 6a, only the app's own check (`escrow_only`, header `dapr-caller-app-id`) protects the money routes, and
+**any service can read any user's wallet** (the two FAIL lines). The 422 is expected: the empty body is rejected by
+the app, so no money moves during the test.
+
+### 6a. Install + test (student) ✅
+```bash
+helm upgrade --install agentbazaar deploy/helm/agentbazaar -n agentbazaar --wait --timeout 5m   # REVISION: 8, deployed
+kubectl get configurations -n agentbazaar          # agentbazaar (4d22h) · wallet-service-config (28s)
+kubectl get pod -n agentbazaar -l app=wallet-service -o jsonpath='{.items[0].metadata.annotations.dapr\.io/config}'
+#   wallet-service-config
+scripts/acl-check.sh
+GATEWAY_URL=http://localhost/api scripts/smoke.sh   # full purchase through the Ingress, with the policy on
+```
+![Step 6a — ACL check after the policy](evidence/m4/step6a-acl-check.png)
+![Step 6a — purchase still works](evidence/m4/step6a-smoke-after-acl.png)
+
+**After the policy** (`scripts/acl-check.sh`, revision 8):
+```
+caller             verb  path                      result
+escrow-service     POST  /escrow/lock           -> 422 by app      (expected 422) OK
+escrow-service     GET   /users/u42             -> 200 by app      (expected 200) OK
+gateway            GET   /wallets/u42           -> 200 by app      (expected 200) OK
+guardrail-service  GET   /mandates/public-key   -> 200 by app      (expected 200) OK
+gateway            POST  /escrow/lock           -> 403 by dapr-acl (expected 403) OK
+buyer-agent        POST  /escrow/release        -> 403 by dapr-acl (expected 403) OK
+seller-techzone    POST  /escrow/release        -> 403 by dapr-acl (expected 403) OK
+buyer-agent        GET   /wallets/u42           -> 403 by dapr-acl (expected 403) OK
+guardrail-service  GET   /wallets/u42           -> 403 by dapr-acl (expected 403) OK
+```
+
+**Results: before vs after**
+
+| Call | Before (rev 7) | After (rev 8) |
+|---|---|---|
+| escrow-service → money routes, buyer email | allowed | allowed |
+| gateway → wallet view; guardrail → public key | allowed | allowed |
+| gateway / buyer-agent / seller → `/escrow/*` | 403 by the app (header check) | **403 by the Dapr sidecar** (mTLS identity) |
+| buyer-agent → `/wallets/u42` | **200 (leak)** | **403 by the Dapr sidecar** |
+| guardrail-service → `/wallets/u42` | **200 (leak)** | **403 by the Dapr sidecar** |
+| Full purchase (smoke through the Ingress) | works | works: TechZone at **1334**, escrow `COMPLETED` (VERIFY → LOCK → RESERVE → SHIP → RELEASE), wallet 2492.000 → **1158.000** TND |
+
+The purchase going through end to end shows that no legitimate call is blocked (login, mandate, lock, release,
+receipt email all passed the policy). Note: Dapr does not log denied calls at the default `info` level, so the
+sidecar log is not useful evidence here; `acl-check.sh` is. Blocked calls are now stopped by the sidecar, before they reach the wallet code, and the two read leaks are
+closed. The Dell Latitude 5420 is sold out, so TechZone sold another laptop this time (deal at 1334).
+
+**6a done:** least-privilege access to wallet-service, enforced by Dapr with mTLS identities.
+
+### 6b. Secrets through Ansible Vault (files written by Claude)
+
+**What 6b is about.** Until now the Secret `agentbazaar-secrets` (7 keys: JWT key, mandate signing key, demo login
+password, 3 Postgres passwords, Groq API key) was created **by hand** with `kubectl create secret` (step 5.1h). That
+breaks the goal of ARCHITECTURE §9.4, "one command builds the platform": on a new VM someone would have to remember
+and retype these values. 6b moves the Secret into the Ansible playbook:
+- the values are stored in `infra/ansible/group_vars/k3s/vault.yml`, **encrypted with Ansible Vault** (AES-256), so
+  the file can be committed to git: without the vault password it is unreadable;
+- a new role `secrets` creates the namespace and the Secret in k3s from these values;
+- `ansible-playbook site.yml --ask-vault-pass` now builds the platform **and** its secrets.
+
+The Helm chart does not change: it still only *references* the Secret by name (`secretName`), so secret values
+never pass through Helm, `values.yaml` or the release history.
+
+**Same values, not new ones.** The vault is filled from the current Secret. Postgres created its roles with these
+passwords on first start (init script); new passwords would lock wallet-service and catalog-service out of their DBs.
+
+Files:
+
+| File | Content |
+|---|---|
+| `roles/secrets/defaults/main.yml` | namespace, Secret name, and the 7 keys the chart needs |
+| `roles/secrets/tasks/main.yml` | 1) assert every key is in the vault (fails early, names the missing key) · 2) namespace present · 3) Secret present, labelled `managed-by: ansible`, `no_log: true` (values never printed, even with `-v`) |
+| `group_vars/k3s/vars.yml` | `agentbazaar_secrets: "{{ vault_agentbazaar_secrets }}"` (plain file; the `vault_` prefix shows where a value comes from without decrypting) |
+| `group_vars/k3s/vault.yml.example` | template with placeholders; the real `vault.yml` is created by the student and encrypted |
+| `site.yml` | + role `secrets`; every role gets a tag (`--tags secrets` runs only this role); `kubeconfig_path` moved here from the dapr role (now used by 2 roles) |
+| `.gitignore` | + `.vault_pass*` (a password file must never be committed) |
+
+Design choice: the Secret is written as `data` (base64, done by Ansible's `b64encode`) rather than `stringData`.
+Kubernetes never returns `stringData`, so Ansible would see a difference and report `changed` on every run; with
+`data` a second run is `changed=0` (idempotent, like steps 1–3).
+```bash
+ansible-playbook site.yml --syntax-check                  # playbook: site.yml
+ansible-playbook site.yml --list-tasks --tags secrets     # 3 tasks: assert keys · namespace · Secret
+```
+
+### 6b. Create the vault + run the role (student) ✅
+```bash
+cd ~/microservices/agentbazaar/infra/ansible
+umask 077                                    # new files readable by the owner only
+kubectl get secret agentbazaar-secrets -n agentbazaar -o go-template='vault_agentbazaar_secrets:{{"\n"}}{{range $k,$v := .data}}  {{$k}}: "{{$v | base64decode}}"{{"\n"}}{{end}}' > group_vars/k3s/vault.yml
+cut -d: -f1 group_vars/k3s/vault.yml         # header + 7 key names (values not shown)
+ansible-vault encrypt group_vars/k3s/vault.yml   # New Vault password · Encryption successful
+head -1 group_vars/k3s/vault.yml             # $ANSIBLE_VAULT;1.1;AES256
+ansible-playbook site.yml --tags secrets --ask-vault-pass    # run 1
+ansible-playbook site.yml --tags secrets --ask-vault-pass    # run 2
+kubectl get secret agentbazaar-secrets -n agentbazaar --show-labels
+kubectl get pods -n agentbazaar
+```
+![Step 6b — vault created and encrypted](evidence/m4/step6b-vault-encrypt.png)
+![Step 6b — playbook, secrets role](evidence/m4/step6b-playbook-secrets.png)
+![Step 6b — Secret labels, pods unaffected](evidence/m4/step6b-secret-labels-pods.png)
+
+**Results**
+
+| Check | Result |
+|---|---|
+| `vault.yml` | 7 keys, encrypted: first line `$ANSIBLE_VAULT;1.1;AES256` (safe to commit) |
+| Run 1 | assert keys `ok` · namespace `ok` (already there) · Secret `changed` → `ok=4 changed=1 failed=0` |
+| Secret after the run | still 7 keys, created 4d23h ago (same object, adopted, not recreated); labels `managed-by=ansible`, `part-of=agentbazaar` |
+| Kubernetes history (`managedFields`) | `kubectl-create` (5.1h, 2026-12-09) then the Ansible k8s client (2026-12-14): Ansible now owns it |
+| Pods | all still Running, 0 new restarts: values unchanged, so no app noticed |
+
+Run 1 reports `changed` because Ansible added its labels; the values were already identical (exported from the
+cluster). Secret values never appeared in any output (`no_log: true`, and `cut -d: -f1` to show only key names).
+
+Idempotency (run 3, student + check by Claude):
+```bash
+ansible-playbook site.yml --tags secrets --ask-vault-pass 2>/dev/null | tail -4     # ok=4, no change reported
+kubectl get secret agentbazaar-secrets -n agentbazaar \
+  -o go-template='{{range .metadata.managedFields}}{{.manager}} {{.time}}{{"\n"}}{{end}}rv={{.metadata.resourceVersion}}'
+#   kubectl-create 2026-12-09T10:44:29Z · OpenAPI-Generator 2026-12-14T10:01:17Z · rv=63258
+```
+`resourceVersion` (63258) and Ansible's last write (10:01:17, run 1) did not move after the later runs: Kubernetes
+received no change, so the role is **idempotent** (`changed=0`).
+
+**6b done:** `ansible-playbook site.yml --ask-vault-pass` now builds the platform and its secrets; the secrets are in git
+only encrypted.
+
+### 6c. Component scopes (files written by Claude)
+
+**What 6c is about.** A Dapr component that has no `scopes` is loaded by **every** sidecar. Since 5.2, `llm` and
+`smtp` were scoped, but `pubsub` and `statestore` were not: catalog-service, for example, could read or write any key
+in Redis or publish fake `escrow.completed` events, without needing to. 6c gives each component the list of apps
+that really use it (found in the code: `grep publish / dapr/subscribe / store_name / DurableAgent`).
+
+| Component | Who needs it (from the code) | Not loaded any more by |
+|---|---|---|
+| `pubsub` | gateway (publishes `intent.created`, live UI subscriber), wallet (mandate events), guardrail (violations), negotiation (round events), buyer-agent (subscriber + events), escrow (escrow events) | catalog, the 3 sellers |
+| `statestore` | negotiation (actors), buyer-agent + escrow (workflows, read models), the 3 sellers (Dapr Agents memory: `DurableAgent` is a workflow) | gateway, wallet, catalog, guardrail |
+| `llm` | the 4 agents (unchanged since 5.2) | the 6 others |
+| `smtp` | escrow-service (unchanged since 5.2) | the 9 others |
+
+Files:
+- `values.yaml` → `dapr.pubsubApps`, `dapr.stateApps`; `templates/dapr.yaml` → `scopes:` on pubsub and statestore.
+- `scripts/scopes-check.sh` → asks every sidecar which components it has loaded (`localhost:3500/v1.0/metadata`)
+  and prints a matrix.
+- `scripts/smoke.sh` → `SMOKE_EMAIL` to log in as the second demo buyer (u42 has 1158 TND left, less than a deal).
+```bash
+helm lint deploy/helm/agentbazaar          # 0 chart(s) failed
+helm template ... -s templates/dapr.yaml | kubectl apply --dry-run=server -f -   # component.dapr.io/pubsub, statestore configured
+```
+
+**Baseline before the scopes** (Claude, `scripts/scopes-check.sh` on revision 8):
+```
+app                  pubsub  statestore  llm  smtp
+gateway              yes     yes         -    -
+wallet-service       yes     yes         -    -
+catalog-service      yes     yes         -    -
+guardrail-service    yes     yes         -    -
+negotiation-service  yes     yes         -    -
+buyer-agent          yes     yes         yes  -
+escrow-service       yes     yes         -    yes
+seller-techzone      yes     yes         yes  -
+seller-medina        yes     yes         yes  -
+seller-premium       yes     yes         yes  -
+```
+
+### 6c. Install + test (student, checks by Claude) ✅
+```bash
+helm upgrade --install agentbazaar deploy/helm/agentbazaar -n agentbazaar --wait --timeout 5m   # REVISION: 9, deployed
+kubectl rollout restart deploy -n agentbazaar        # ⚠ see "VM crash" below
+```
+
+**VM crash (lesson learned).** About 8 minutes after `kubectl rollout restart deploy` (all 11 Deployments at once), the
+VM froze and had to be rebooted: the system journal simply stops at 11:14, with no out-of-memory message. Restarting
+everything at once starts 10 Python apps + 10 `daprd` sidecars (~150 MB each) together; the load average was still
+~50 after the reboot. After the reboot k3s brought every pod back by itself (all `2/2`, the restart counts come from
+pods retrying while their dependencies started). **Rule from now on: on this VM, restart Deployments one or two at a
+time, never all together.** Also done (Claude): the local-dev Dapr containers (`dapr_zipkin`, `dapr_redis`, `dapr_placement`,
+`dapr_scheduler`, ~230 MB) no longer start at boot (`docker update --restart=no`; `docker start` them for local dev).
+
+```bash
+uptime; kubectl get pods -n agentbazaar; free -h     # load 11 → 4 · all pods 2/2 (web 1/1) · RAM 4.4Gi used, swap 719Mi
+scripts/scopes-check.sh
+SMOKE_EMAIL=buyer2@agentbazaar.local GATEWAY_URL=http://localhost/api scripts/smoke.sh
+kubectl logs -n agentbazaar deploy/seller-<shop> -c app --since=20m | grep -E 'details ='
+```
+
+**After the scopes** (`scripts/scopes-check.sh`, revision 9):
+```
+app                  pubsub  statestore  llm  smtp
+gateway              yes     -           -    -
+wallet-service       yes     -           -    -
+catalog-service      -       -           -    -
+guardrail-service    yes     -           -    -
+negotiation-service  yes     yes         -    -
+buyer-agent          yes     yes         yes  -
+escrow-service       yes     yes         -    yes
+seller-techzone      -       yes         yes  -
+seller-medina        -       yes         yes  -
+seller-premium       -       yes         yes  -
+```
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Components loaded | before: 20 pubsub/statestore loads (all 10 sidecars × 2) · after: **12** (6 pubsub + 6 statestore), matching the code |
+| catalog-service | loads **no** component at all (it only answers service invocation and uses its own Postgres) |
+| Full purchase as buyer2 (u7) | TechZone at **1334**, Medina agreed 1447, Premium no deal · escrow `COMPLETED` (VERIFY → LOCK → RESERVE → SHIP → RELEASE) · wallet 2000.000 → **666.000** TND |
+| Seller logs | only Groq `429 Rate limit ... tokens per minute` (22 lines, template fallback), **no** error about a missing component: Dapr Agents in the sellers works without pubsub |
+| Sidecar warnings/errors (seller, catalog, gateway) | none |
+
+**6c done:** every sidecar loads only the components its app uses (least privilege for Redis, events, the LLM key and
+email).
+
+**Step 6 summary:** wallet money routes protected by the Dapr ACL with mTLS identities (6a), secrets in Ansible Vault and
+created by the playbook (6b), components scoped to the apps that use them (6c).

@@ -17,10 +17,30 @@ mailpit:
 dapr:
   config: agentbazaar            # name of the Dapr Configuration every sidecar uses
   agents: [buyer-agent, seller-techzone, seller-medina, seller-premium]   # only these may use the LLM
+  # Component scopes (step 6c): a sidecar loads a component only if its app-id is listed (least privilege).
+  pubsubApps: [gateway, wallet-service, guardrail-service, negotiation-service, buyer-agent, escrow-service]
+  stateApps:                     # actors, workflows and Dapr Agents memory need the state store
+    [negotiation-service, buyer-agent, escrow-service, seller-techzone, seller-medina, seller-premium]
   llm:
     model: openai/gpt-oss-20b
     endpoint: https://api.groq.com/openai/v1   # Groq speaks the OpenAI API
   emailFrom: receipts@agentbazaar.local
+  # Service-invocation access control (step 6a), checked by the CALLEE's sidecar with the caller's mTLS
+  # identity (SPIFFE id from Dapr Sentry), so a pod cannot fake it. Each callee listed here gets its own
+  # Configuration "<callee>-config": everything is denied except these caller → operations.
+  acl:
+    wallet-service:
+      gateway:                                   # login, wallet view, mandate create/read/approve
+        - {path: /auth/verify, verbs: [POST]}
+        - {path: /wallets/*, verbs: [GET]}
+        - {path: /mandates, verbs: [POST]}
+        - {path: /mandates/*, verbs: [GET]}
+        - {path: /mandates/*/approve, verbs: [POST]}
+      guardrail-service:                         # public key to verify mandate signatures
+        - {path: /mandates/public-key, verbs: [GET]}
+      escrow-service:                            # the only one that may move money
+        - {path: /escrow/*, verbs: [GET, POST]}
+        - {path: /users/*, verbs: [GET]}         # buyer email for the receipt
 
 # ---- 5.4: entry point ----
 ingress:

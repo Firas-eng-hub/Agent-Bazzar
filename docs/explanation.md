@@ -127,3 +127,44 @@ helm upgrade agentbazaar deploy/helm/agentbazaar -n agentbazaar \
 `--set` overrides one value for this install only, and `--reuse-values` keeps the settings from the previous
 install. The `checksum/values` annotation changes, so only the Medina pod restarts. This is useful for the
 demo's injection scenario.
+
+## Dapr access control (step 6a): who may call whom
+
+**The problem.** In Kubernetes every pod can reach every other pod. Without a rule, any service (an agent, a seller)
+could call `wallet-service/escrow/release` and move money. Before 6a, only a check *inside* wallet-service protected
+these routes: it read the `dapr-caller-app-id` header. A header is just text, though, so a pod that calls
+`wallet-service:8000` directly can write it itself and pretend to be escrow-service.
+
+**What Dapr adds.** With mTLS on, Dapr Sentry gives every sidecar a certificate holding its identity
+(`spiffe://public/ns/agentbazaar/escrow-service`). When A calls B, B's sidecar reads A's identity from the certificate,
+which can't be faked, and checks it against B's **access control policy** before it forwards the call to B's app.
+
+```
+buyer-agent ──► buyer sidecar ══mTLS══► wallet sidecar ──X  403 "access control policy has denied access"
+escrow-service ► escrow sidecar ═mTLS══► wallet sidecar ───► wallet-service app  (POST /escrow/lock)
+```
+
+**Where the rules live.** In a Dapr **Configuration**, on the side that *receives* calls. Each sidecar reads one
+Configuration (annotation `dapr.io/config`), so wallet-service gets its own `wallet-service-config`:
+```yaml
+accessControl:
+  defaultAction: deny            # a caller not in the list: denied
+  trustDomain: public
+  policies:
+    - appId: guardrail-service
+      defaultAction: deny        # an operation not in its list: denied
+      namespace: agentbazaar
+      operations:
+        - {name: /mandates/public-key, httpVerb: ["GET"], action: allow}
+    - appId: escrow-service
+      ...
+```
+`name` is the path called; `*` matches one segment (`/mandates/*/approve`). In the chart these rules are written once
+in `values.yaml` (`dapr.acl`), and `templates/dapr.yaml` turns them into the Configuration.
+
+**Allow-list, not block-list.** Everything is denied unless it is listed: gateway gets login, wallet view and
+mandates; guardrail only the public key; escrow-service the money routes and the buyer's email. A new service gets
+nothing until someone adds it on purpose (principle of least privilege).
+
+**How it is tested.** `scripts/acl-check.sh` runs a call from inside each caller pod through its own sidecar and
+prints who answered: `dapr-acl` (stopped by the policy) or `app` (the call reached wallet-service).

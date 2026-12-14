@@ -3,8 +3,10 @@
   become: true
   vars:
     kube_user: "{{ lookup('env', 'USER') }}"
+    kubeconfig_path: "/home/{{ kube_user }}/.kube/config"   # made by the k3s role; readable by you and by root
   roles:
-    - common
-    - k3s
-    - helm
-    - dapr
+    - {role: common, tags: [common]}
+    - {role: k3s, tags: [k3s]}
+    - {role: helm, tags: [helm]}
+    - {role: dapr, tags: [dapr]}
+    - {role: secrets, tags: [secrets]}   # needs --ask-vault-pass

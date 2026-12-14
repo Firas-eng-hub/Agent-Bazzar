@@ -1,0 +1,4 @@
+# Plain variables for the [k3s] hosts. Secret values live in vault.yml (encrypted with ansible-vault);
+# they are referenced here through the vault_ prefix, so you can grep where a secret is used
+# without decrypting anything.
+agentbazaar_secrets: "{{ vault_agentbazaar_secrets }}"

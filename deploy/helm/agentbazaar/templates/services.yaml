@@ -40,7 +40,7 @@ spec:
         dapr.io/enabled: "true"
         dapr.io/app-id: {{ $name }}
         dapr.io/app-port: "{{ $port }}"
-        dapr.io/config: {{ $.Values.dapr.config }}
+        dapr.io/config: {{ if hasKey $.Values.dapr.acl $name }}{{ $name }}-config{{ else }}{{ $.Values.dapr.config }}{{ end }}
         dapr.io/sidecar-cpu-request: "10m"
         dapr.io/sidecar-memory-request: "32Mi"
         dapr.io/sidecar-memory-limit: "256Mi"

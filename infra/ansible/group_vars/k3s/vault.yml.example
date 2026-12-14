@@ -1,0 +1,11 @@
+# Template for vault.yml. Do NOT fill in this file. Create vault.yml (see docs/progress.md, step 6b),
+# then encrypt it:  ansible-vault encrypt group_vars/k3s/vault.yml
+# A committed vault.yml must start with: $ANSIBLE_VAULT;1.1;AES256
+vault_agentbazaar_secrets:
+  JWT_SECRET: "<openssl rand -hex 32>"
+  MANDATE_SIGNING_KEY: "<openssl rand -base64 32>"
+  SEED_USER_PASSWORD: "<demo login password>"
+  POSTGRES_PASSWORD: "<openssl rand -hex 16>"
+  WALLET_DB_PASSWORD: "<openssl rand -hex 16>"
+  CATALOG_DB_PASSWORD: "<openssl rand -hex 16>"
+  GROQ_API_KEY: "<from .env>"
