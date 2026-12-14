@@ -103,6 +103,17 @@ docker compose -f docker-compose.dev.yml down    # Postgres + Mailpit (data kept
 - **Agent messages look like templates** ("I can offer 1117 TND for the …"): the LLM was unavailable or rate limited, and the agents fell back as designed. Groq's free tier allows 8,000 tokens per minute (~15 agent turns), so several negotiations in parallel hit the limit. The Dapr Agents workflow retries first; the deal still completes.
 - **Images:** `docker build -f services/<name>/Dockerfile -t agentbazaar/<name> .` from this folder. Agent images are ~850 MB (Dapr Agents brings many LLM SDKs); the others are ~265 MB.
 
+## On k3s (M4)
+Built by `infra/ansible/site.yml` and deployed by Argo CD from `main` (details: `docs/progress.md`, steps 1–8).
+```bash
+kubectl get pods -n agentbazaar                     # 14 pods; app images ghcr.io/firas-eng-hub/agentbazaar/*:sha-<commit>
+scripts/wallet-reset.sh                             # refill demo wallets (u42 5000, u7 2000 TND)
+GATEWAY_URL=http://localhost/api scripts/smoke.sh   # full purchase through Traefik
+uv run python -m evals.run                          # agent eval gate (also in CI)
+```
+UI: `http://<VM-IP>/`. Deploy = push to `main`: CI tests, evaluates, builds, scans and commits the new image tag;
+Argo CD rolls it out. **`git pull` before committing**: the CI bot commits to `main`.
+
 ## Layout
 - `libs/common/`: shared Pydantic schemas (money, catalog, wallet, negotiation message, mandate, session, intent, escrow, guardrail, events), Dapr helpers (invoke, publish, state) and, with the `agents` extra, `talker.py` (the Dapr Agents wrapper)
 - `scripts/`: `dev-up.sh` (start everything), `test-all.sh` (all checks), `smoke.sh` (end-to-end purchase)

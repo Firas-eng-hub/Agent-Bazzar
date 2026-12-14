@@ -236,3 +236,52 @@ The eval was run against 4 mutants, created in memory only (no file changed):
 The first mutant first **survived** the sweeps S2/S3: the guardrail blocked the buyer's illegal offers, so no illegal
 price was recorded and no invariant broke. That revealed a blind spot (a buggy agent hidden by the safety net), fixed
 with invariant I9 "an honest agent is never blocked". This is exactly what mutation testing is for: it tests the tests.
+
+## Images, scanning and GitOps delivery (steps 8.3–8.5)
+
+### Container registry and immutable tags
+A **registry** stores images so any machine can pull them; ours is GHCR (`ghcr.io/firas-eng-hub/agentbazaar/<image>`),
+one *package* per image, public so k3s pulls without a password. Each image is tagged **`sha-<7-char commit id>`**,
+never `latest`: a tag that always points to the same bytes is *immutable*, so "which code runs in the cluster?" has
+one exact answer (the commit), a pod restart can never silently pick up new code, and `pullPolicy: IfNotPresent` is
+safe (pull once, reuse).
+
+### Vulnerability and secret scanning (Trivy)
+An image contains much more than our code: a Linux base (Debian or Alpine packages) and hundreds of Python/npm
+libraries. **Trivy** compares every package version with public vulnerability databases (CVEs) and also looks for
+leaked secrets (API keys, private keys) in the files. Two gates run before any push:
+- **CVE gate:** fail on any **CRITICAL** vulnerability **that has a fix** (`ignore-unfixed`): if no fixed version
+  exists yet, failing would only block every build without making anything safer. HIGH ones are reported, not fatal.
+- **Secret gate:** fail on any secret found in *our* files; downloaded packages (`/app/.venv`) are skipped because
+  library docs contain example keys (false positives, step 8.3).
+
+On its first run the gate stopped a real CRITICAL bug in the web image's base (`brotli`, CVE-2026-111497); the fix was
+one line, `apk upgrade`, which installs the distribution's patched packages at build time.
+
+### Push vs pull deployment (why CI never runs kubectl)
+- **Push model:** CI holds cluster credentials and runs `kubectl apply` / `helm upgrade` itself. Simple, but the
+  cluster's admin key lives in GitHub, and nothing reverts manual changes.
+- **Pull model (GitOps, ours):** CI only **commits the new image tag to git**. Argo CD, inside the cluster, pulls the
+  desired state from git and applies it. No cluster credentials leave the VM; git is the full deploy history; a
+  rollback is `git revert`; and Argo CD's self-heal undoes manual drift (step 7.3).
+
+The `deploy` job's commit says `[skip ci]` so that committing the tag does not start a new build that would commit a
+new tag that starts a new build… (an infinite loop). GitHub also never starts workflows from pushes made with the
+workflow's own `GITHUB_TOKEN`, a second safety net.
+
+### Rolling update strategy: maxSurge and maxUnavailable
+When a Deployment's pod template changes (new image), Kubernetes replaces its pods gradually:
+- `maxSurge`: how many **extra** pods may exist during the update (default 25 %, rounded up = 1 new pod beside the old).
+- `maxUnavailable`: how many pods may be missing (default 25 %, rounded down = 0).
+
+Default = zero downtime but **old + new pod side by side**: for 11 Deployments at once that is twice the RAM, which
+froze our 7 GB VM in step 6c. Ours: `maxSurge: 0, maxUnavailable: 1` = stop the old pod first, then start the new one.
+Each service is down for a few seconds; RAM never grows (measured in 8.4: it went *down* during the rollout).
+With 2+ replicas per service (a real production setup) this still keeps the service up.
+
+### Resetting demo money without breaking the ledger
+The wallet is a **double-entry, append-only ledger** (BR-19): every transfer is two rows that sum to zero, and no row
+is ever updated or deleted, so the history is an audit trail. "Resetting" a wallet therefore cannot mean deleting
+rows; `scripts/wallet-reset.sh` *adds* a transfer from the `system:mint` account (the same account that funded the
+welcome balance) for the missing amount. Shops keep their sales, the books still balance, and the reset itself is
+visible in the history like a bank deposit.

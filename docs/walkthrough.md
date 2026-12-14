@@ -201,6 +201,26 @@ and escrow completed; buyer down 45 s → sessions timed out, intent ended NO_DE
 `SHIP_FAILURE_RATE=1` → REFUNDED, balance unchanged, stock restored; gateway's sidecar calling
 `/escrow/lock` → 403.
 
-## 10. What's next (M4)
-Ansible → k3s + Dapr + ArgoCD, Helm chart, CI pipeline with the agent eval gate, Dapr ACL and
-mTLS, secrets in the Kubernetes secret store.
+## 10. M4: the platform (how the code gets to the cluster)
+The same services now run on a one-node **k3s** cluster built by one command (`ansible-playbook infra/ansible/site.yml`:
+k3s, Helm, Dapr with mTLS, the Secret from an Ansible Vault, Argo CD). One Helm chart (`deploy/helm/agentbazaar`)
+describes everything: Redis, Postgres, Mailpit, the Dapr components, 11 Deployments, the Traefik Ingress (`http://<VM>/`).
+
+Security inside the cluster: every sidecar-to-sidecar call is mTLS; a **Dapr access-control list** lets only
+`escrow-service` call the wallet's money routes (`scripts/acl-check.sh` proves it); components are **scoped** so each
+service only loads the pub/sub or state store it needs (`scripts/scopes-check.sh`).
+
+The life of a change:
+```
+git push → GitHub Actions: ruff · pytest ×9 · mypy · web build · agent eval gate (227 negotiations)
+         → 9 images built, Trivy-scanned, pushed to GHCR as :sha-<commit>
+         → CI commits the new tag into values.yaml ("deploy: images sha-… [skip ci]")
+         → Argo CD sees git changed → rolls the pods (one at a time per service, RAM-safe)
+```
+About 8 minutes, no human command (step 8.5 in `docs/progress.md`). The **eval gate** (`evals/`) replays whole
+negotiations with the real engine, strategies and guardrail and a fake LLM, checking 9 invariants (budget, floor,
+rounds, injection blocked, floor never leaked…). `scripts/wallet-reset.sh` refills the demo wallets (append-only).
+
+## 11. What's next (M5)
+Observability dashboards and tracing, Dapr resiliency policies, KEDA autoscaling, Chaos Mesh experiments
+(kill the buyer agent mid-negotiation and watch it resume), graceful shutdown.
