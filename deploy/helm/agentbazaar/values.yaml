@@ -50,9 +50,9 @@ ingress:
 
 # ---- 5.3: the application services ----
 image:
-  registry: agentbazaar          # images imported into k3s in step 4; ghcr.io/... once CI pushes (step 8)
-  tag: "0.4.0"
-  pullPolicy: IfNotPresent       # use the local copy, never pull a fixed tag again
+  registry: ghcr.io/firas-eng-hub/agentbazaar   # built, scanned and pushed by CI (step 8.3), public packages
+  tag: "sha-86baf23"             # written by CI (job "deploy", step 8.4) after every green build; do not edit by hand
+  pullPolicy: IfNotPresent       # sha tags are immutable: pull once, then use the node's copy
 
 resources:                       # memory budget: the whole stack must fit in ~5 GB
   small: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 256Mi}}

@@ -1,6 +1,6 @@
 # CI (step 8.1): every push to main and every pull request is linted, tested and type-checked.
 # Runs on GitHub-hosted runners (ADR 0004), never on the VM. The eval gate (8.2) replays whole
-# negotiations; later steps add image build + scan + push (8.3) and the tag bump Argo CD deploys (8.4).
+# negotiations; then images are built, scanned and pushed (8.3) and the new tag is committed for Argo CD (8.4).
 name: ci
 
 on:
@@ -166,3 +166,28 @@ jobs:
         run: |
           docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
           echo "pushed $IMAGE:${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: deploy (bump the image tag for Argo CD)
+    needs: images                             # every image is pushed and scanned
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write                         # this job alone may push to the repo
+    concurrency: {group: deploy, cancel-in-progress: false}   # one tag bump at a time, never half-done
+    steps:
+      - uses: actions/checkout@v7
+      - name: Write the new tag into the chart values (the GitOps "desired state")
+        run: |
+          tag="sha-${GITHUB_SHA::7}"
+          sed -i -E "s/^(  tag: )\"[^\"]*\"/\1\"$tag\"/" deploy/helm/agentbazaar/values.yaml
+          git diff --stat
+          grep -n '^  tag:' deploy/helm/agentbazaar/values.yaml
+      - name: Commit and push (Argo CD syncs it within ~3 min)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: images sha-${GITHUB_SHA::7} [skip ci]"   # [skip ci]: no build loop
+          git pull --rebase origin main     # someone may have pushed meanwhile
+          git push origin HEAD:main
+          echo "deployed tag sha-${GITHUB_SHA::7} (Argo CD picks it up from main)" >> "$GITHUB_STEP_SUMMARY"

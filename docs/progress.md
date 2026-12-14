@@ -1543,3 +1543,75 @@ docker run --rm -v trivy-cache:/root/.cache aquasec/trivy:0.76.2 image --severit
 0 fixable CRITICAL in the base: the gate can pass, and it will fail if a dependency brings one in.
 Versions checked to exist before pinning (lesson from 8.1): `docker/setup-buildx-action@v4`, `docker/login-action@v4`,
 `docker/build-push-action@v7`, `aquasecurity/trivy-action@v0.36.0` (pinned to the exact version). actionlint: clean.
+
+#### First run: the gate stopped 3 images (run 49275011370, commit `a018c64`)
+
+6 images passed and were pushed; 3 were stopped by the Trivy gate, before any push:
+
+| Image | Finding | Real problem? |
+|---|---|---|
+| web | **CVE-2026-111497, CRITICAL** in `brotli-libs` 1.2.0 (out-of-bounds write), fixed in 1.2.1, plus 70 fixable HIGH (curl, openssl, musl, zlib…) | **yes**: the nginx base image lags behind Alpine's security fixes |
+| buyer-agent, seller-agent | "CRITICAL: Google (gcp-service-account)" secrets in `/app/.venv/.../anthropic/types/beta/agent_*.py` | **no**: Trivy's *secret* scanner matched example text in the Anthropic SDK's docstrings (pulled in by `dapr-agents`), a false positive in third-party code |
+
+Fixes (commit `86baf23`):
+1. `services/web/Dockerfile`: `RUN apk upgrade --no-cache` on the nginx base (as root, then back to the unprivileged
+   user 101). Verified locally before pushing: Trivy on the rebuilt image **71 fixable HIGH/CRITICAL → 0**, `User=101`.
+2. The single Trivy gate was split in two:
+   - **CVE gate** (`scanners: vuln`): whole image, including every Python package; fails on any fixable CRITICAL.
+   - **Secret gate** (`scanners: secret`): skips `/app/.venv` (third-party packages) but still scans our own code
+     (`/app/app`) and the rest of the image; fails on any finding.
+
+   Skipping the virtualenv for secrets is safe: a real leaked key would be in our code or config, never inside a
+   package downloaded from PyPI; ignoring the whole CVE gate, or the whole image, would not have been.
+
+#### Second run: all green (run 49276095369, commit `86baf23`)
+
+| Image | Build + 2 scans + push |
+|---|---|
+| gateway · wallet-service · catalog-service · guardrail-service · negotiation-service · escrow-service · web | 61–72 s each |
+| buyer-agent (Dapr Agents + LLM SDKs: biggest image) | 152 s |
+| seller-agent | 212 s |
+
+All 23 jobs green: lint, 9 test, 2 mypy, web, eval gate, 9 images. Every image is in GHCR as
+`ghcr.io/firas-eng-hub/agentbazaar/<image>:sha-86baf23`.
+
+What this proves: the pipeline only publishes images built from code that passed every test and the agent eval gate,
+and the scan is a real gate: on its very first run it stopped a CRITICAL vulnerability that had been running in the
+cluster's web image since step 4.
+
+**Public packages:** GHCR creates new packages as *private*. The 9 packages were switched to **Public** in the
+GitHub UI (ADR 0004: no pull secret in the cluster). Check, anonymous pull like k3s does (token without credentials,
+then `GET /v2/firas-eng-hub/agentbazaar/<image>/manifests/sha-86baf23`): **200 for all 9 images**.
+
+| Image | Compressed size in GHCR |
+|---|---|
+| gateway · guardrail · catalog · negotiation · escrow · wallet | 50–68 MB each |
+| buyer-agent · seller-agent (Dapr Agents + LLM SDKs) | 187 MB each |
+| web | 34 MB |
+
+![GHCR: 9 public packages](evidence/m4/step8-3-ghcr-public.png)
+
+## Step 8.4: CI writes the tag, Argo CD deploys it
+
+**What step 8.4 is about.** After 8.3, every green commit produces 9 scanned images in GHCR, but the cluster still runs
+the images imported by hand in step 4, and nothing connects the two. 8.4 closes the loop the GitOps way: the
+pipeline never touches the cluster (no kubeconfig in GitHub, no `kubectl` from CI). It only **writes the new image tag
+into git** (`deploy/helm/agentbazaar/values.yaml`). Argo CD, which already watches `main` (step 7), sees that the
+desired state changed and rolls the cluster to it. Git stays the single source of truth: what runs is always
+"the tag written in main", every deploy is a commit you can read, and a rollback is a `git revert`.
+
+```
+push → lint/tests/mypy/web → eval gate → 9 images: build + Trivy + push GHCR → deploy job: commit tag → Argo CD sync → pods
+```
+
+### 8.4 Files changed by Claude
+
+| File | Change | Why |
+|---|---|---|
+| `values.yaml` | `image.registry: ghcr.io/firas-eng-hub/agentbazaar`, `image.tag: "sha-86baf23"` (the green build of 8.3) | the cluster now pulls CI's images instead of the hand-imported `agentbazaar/*:0.4.0` |
+| `templates/services.yaml` | Deployment `strategy: maxSurge 0, maxUnavailable 1` | a redeploy of all 11 Deployments must not run old + new pods side by side: that doubled the RAM and froze the VM in 6c. Trade-off: each service is down for a few seconds while its pod is replaced (acceptable on a 1-node demo cluster) |
+| `.github/workflows/ci.yml` | new job `deploy` (needs `images`, `main` only): `sed` the tag line, commit as `github-actions[bot]` with `[skip ci]`, push | `contents: write` only for this job; `[skip ci]` (and GitHub's rule that a push made with `GITHUB_TOKEN` starts no workflow) prevents a build → commit → build loop; `git pull --rebase` handles a concurrent push; `concurrency: deploy` serializes bumps |
+
+Checks (Claude): `helm template` renders all 11 Deployments with `ghcr.io/firas-eng-hub/agentbazaar/<image>:sha-86baf23`
+and the new strategy; the `sed` tested on a copy changes exactly one line; actionlint clean.
+Disk before the switch: 78 % used, 11 GB free; the new images are ≈ 770 MB compressed (shared Python base layers).
