@@ -1651,3 +1651,67 @@ prices the eval gate predicts.
 Disk note: 82 % after pulling the new images. The old hand-imported `agentbazaar/*:0.4.0` images are now unused, so
 when the kubelet's image GC starts at 85 % it will delete those (harmless now, unlike step 5.3 where it deleted images
 still in use).
+
+### 8.5 Demo: one code change, from `git push` to the cluster with no manual step
+
+**What step 8.5 is about.** Each piece of the pipeline has now been shown on its own: tests and the eval gate (8.1–8.2),
+images and scans (8.3), the tag commit and Argo CD (8.4). The question left is whether they really chain together:
+a developer pushes code, then does nothing, and minutes later the cluster runs it. To make the test honest, the
+change had to be something that **only exists in the new image**, so that using it proves the rollout happened.
+
+The change chosen is also a real need: both demo wallets were empty (u42 1158 TND, u7 666 TND), so no purchase could
+complete. Claude wrote a **wallet top-up**:
+
+| File | What |
+|---|---|
+| `services/wallet-service/app/adapters/topup.py` | for each demo buyer, adds the missing amount up to the welcome balance (5000 / 2000 TND) as a **new transfer from `system:mint`**: the ledger stays append-only (BR-19) and balanced, past purchases stay readable; idempotent per run |
+| `services/wallet-service/tests/test_topup.py` | balance restored, the shop keeps its sale, exactly 2 rows appended, ledger sums to 0, re-runs are no-ops (29/29 wallet tests pass, mypy strict clean) |
+| `scripts/wallet-reset.sh` | `kubectl exec deploy/wallet-service -c app -- python -m app.adapters.topup`: runs inside the service with its own DB credentials, so no one else touches the wallet database |
+
+**The run** (commit `8ad7067`, pushed at t = 0, then only watched):
+
+| t | What happened | Who |
+|---|---|---|
+| 0 s | `git push` of `8ad7067` | human (Claude) |
+| 246 s | CI run 49284255021 green: lint, 9 test jobs, mypy, web, eval gate, 9 images built + scanned + pushed | GitHub Actions |
+| 248 s | commit `2d4e0ac deploy: images sha-8ad7067 [skip ci]` by `github-actions[bot]` | CI `deploy` job |
+| 266 s | Argo CD sees the new desired state, starts the rollout | Argo CD |
+| 484 s | all 11 pods on `sha-8ad7067`, Ready; app `Synced Healthy 2d4e0ac` | k3s |
+
+About **8 minutes from push to production**, with no `kubectl`, `helm` or `docker` command by a human.
+
+**Using the new code** (it did not exist in the previous image `sha-86baf23`):
+```
+$ scripts/wallet-reset.sh
+u42: 1158.000 TND + 3842.000 -> 5000.000 TND
+u7: 666.000 TND + 1334.000 -> 2000.000 TND
+
+$ GATEWAY_URL=http://localhost/api scripts/smoke.sh          (u42, mandate 1500 TND)
+balance before: 5000.000 TND
+--- techzone ThinkPad T14   => AGREED 1334
+--- medina   EliteBook 840  => AGREED 1447
+--- premium  XPS 13         => FAILED  rejected by buyer
+intent: DECIDED {"deal":{"shopId":"techzone","price":"1334"}, ...}
+escrow: {"status":"COMPLETED","done":["VERIFY","LOCK","RESERVE","SHIP","RELEASE"]}
+balance after: 3666.000 TND
+
+$ scripts/wallet-reset.sh                                    (again, ready for the next demo)
+u42: 3666.000 TND + 1334.000 -> 5000.000 TND
+u7: 2000.000 TND + 0.000 -> 2000.000 TND
+```
+
+| Check | Result |
+|---|---|
+| CI → image → tag commit → Argo CD → pods, no human step | ✅ 484 s |
+| new code is live (the top-up exists only in `sha-8ad7067`) | ✅ wallets reset |
+| full purchase on CI-built images: negotiation, escrow saga, money moved | ✅ COMPLETED, 5000 → 3666 TND |
+| prices identical to the eval gate's predictions (S1) | ✅ 1334 / 1447 / no deal |
+| RAM during the rollout | 4.8 Gi used, 2.4 Gi available, no freeze |
+
+What this proves: the M4 platform works end to end. Code is only deployed if it passes tests, the agent eval gate and
+the security scan; git holds the exact version running; and a change reaches the cluster in minutes by itself.
+
+**Disk watch.** After this rollout the disk reached **86 %**. The kubelet's image GC (threshold 85 %) deleted the now
+unused images by itself (84 %, no DiskPressure, no eviction). Claude then removed the tools it had pulled for checks
+(Trivy image + its vulnerability DB volume, actionlint, shellcheck): **77 %, 11 GB free**. Each deploy adds about
+0.8 GB of new layers until GC removes the old tag, so a deploy should not be started above ~80 %.
