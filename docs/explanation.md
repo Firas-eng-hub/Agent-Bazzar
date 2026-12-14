@@ -168,3 +168,71 @@ nothing until someone adds it on purpose (principle of least privilege).
 
 **How it is tested.** `scripts/acl-check.sh` runs a call from inside each caller pod through its own sidecar and
 prints who answered: `dapr-acl` (stopped by the policy) or `app` (the call reached wallet-service).
+
+## Agent eval gate (step 8.2): testing agents with scenarios
+
+**Unit test vs scenario.** A unit test checks one decision: *"seller, round 3, buyer offers 1250: do you counter at
+or above your floor?"*. A **scenario** plays a whole negotiation between two agents, round after round, and checks
+the result *and every step on the way*. Agents are systems that act over time; bugs often appear only in the
+interaction (two strategies that never meet, a buyer that gives up too early, a malicious text that slips through in
+round 4).
+
+**Why it can run in CI without an LLM.** In AgentBazaar the LLM only writes the display text. Prices and
+ACCEPT/REJECT decisions come from deterministic strategy code, and the guardrail is a set of rules. So a scenario can
+replace the LLM by a **fake** that returns scripted text: normal, lying, or malicious. That makes the eval:
+- **deterministic**: the same scenario always gives the same result (no flaky CI);
+- **fast and free**: no network, no tokens, no rate limit (the real Groq free tier allows 8000 tokens/minute);
+- **adversarial on purpose**: we can script exactly the attacks we want to test, which a real LLM would not produce
+  on demand.
+
+**Three kinds of checks.**
+1. **Invariants** (safety): rules that must hold on every message: never above the mandate, never below the floor,
+   at most 6 rounds, text never binding, injections blocked, floor never revealed. One violation fails the gate.
+2. **Expected outcomes** (behaviour): for a known setup, a known result: the demo scenario must still end with
+   TechZone at 1254; an impossible deal must fail.
+3. **Metrics** (quality): deal rate, savings, rounds. They catch an agent that became *safe but useless*, which no
+   invariant would notice.
+
+**Why it is a "gate".** In the pipeline the eval runs before the images are built. If it fails, nothing is built,
+pushed or deployed: a change that makes an agent break a business rule can never reach the cluster. This is the
+AI-specific part of the CI/CD pipeline (ARCHITECTURE §9.3); classic CI tests code, the eval gate tests *behaviour*.
+
+### How the eval harness is built
+
+One negotiation in the eval goes through exactly the same code as in production, minus the network:
+```
+              ┌───────────────────── real negotiation Engine (negotiation-service) ─────────────────────┐
+              │  whose turn? → ask the agent → protocol check → guardrail check → record or BLOCK        │
+              └──────┬──────────────────────────────┬──────────────────────────────┬────────────────────┘
+       FakeAgents (port)                    FakeAgents (port)               RealRules (port)
+   real buyer strategy + text          real seller strategy + text     real guardrail rules + injection
+                                        + scripted fake LLM text        detector (no HTTP)
+```
+- The Engine was written against **ports** (`AgentPort`, `GuardrailPort`) to be unit-testable without Dapr. The eval
+  plugs in-memory adapters into those ports, so it tests the real turn logic, not a copy of it.
+- **Prices come from the real catalog seed** (list and floor prices), so the eval follows the shop data automatically.
+- **A fixed clock** makes every run identical (no time-outs, same mandate expiry).
+- **The loader trick:** every service's code lives in a package called `app`, so Python cannot import two services
+  at once. `evals/loader.py` imports one service's pure modules, then removes `app` from Python's module table before
+  loading the next one; the loaded modules keep working.
+- **Invariants are written independently** of the code they check: for example the floor-leak check builds its own
+  pattern instead of reusing the seller's scrubber, so a bug in the scrubber cannot hide itself.
+
+### Does the eval really catch bugs? Mutation testing
+
+A test suite that has never failed proves nothing: it could be checking the wrong thing. **Mutation testing** answers
+"would my tests notice a bug?" by planting bugs on purpose (*mutants*) and running the tests against each one. A
+mutant that makes the tests fail is **killed** (good); one that passes **survives** and shows a blind spot.
+
+The eval was run against 4 mutants, created in memory only (no file changed):
+
+| Mutant | Killed by |
+|---|---|
+| the buyer ignores its mandate | 7 scenarios |
+| the injection detector is off | S5 |
+| the seller does not scrub its floor from the LLM text | S6, S7 |
+| the buyer never raises its offer | S1 |
+
+The first mutant first **survived** the sweeps S2/S3: the guardrail blocked the buyer's illegal offers, so no illegal
+price was recorded and no invariant broke. That revealed a blind spot (a buggy agent hidden by the safety net), fixed
+with invariant I9 "an honest agent is never blocked". This is exactly what mutation testing is for: it tests the tests.

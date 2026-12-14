@@ -1,6 +1,6 @@
 # CI (step 8.1): every push to main and every pull request is linted, tested and type-checked.
-# Runs on GitHub-hosted runners (ADR 0004), never on the VM. Later steps add the eval gate (8.2),
-# image build + scan + push (8.3) and the image tag bump that Argo CD deploys (8.4).
+# Runs on GitHub-hosted runners (ADR 0004), never on the VM. The eval gate (8.2) replays whole
+# negotiations; later steps add image build + scan + push (8.3) and the tag bump Argo CD deploys (8.4).
 name: ci
 
 on:
@@ -69,6 +69,18 @@ jobs:
       - name: mypy
         working-directory: services/${{ matrix.service }}
         run: uv run mypy app
+
+  eval-gate:
+    name: agent eval gate (scenarios)
+    needs: [lint, test]                       # behaviour is only worth checking once the code is sound
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2   # this action publishes only full version tags (no "v10")
+        with: {enable-cache: true}
+      - run: uv sync --all-packages --all-groups --locked
+      - name: Replay negotiations (fake LLM, real strategies, guardrail and protocol engine)
+        run: uv run python -m evals.run     # exit 1 on any broken business rule; table in the run summary
 
   web:
     name: web (tsc + vite build)

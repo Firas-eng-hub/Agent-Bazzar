@@ -24,6 +24,9 @@ for svc in wallet-service escrow-service; do
   (cd services/$svc && $UV run mypy app)
 done
 
+echo "== agent eval gate"
+if ev=$($UV run python -m evals.run); then echo "$ev" | sed -n 1,2p; else echo "$ev"; fail=1; fi
+
 if [ -d services/web/node_modules ]; then
   echo "== tsc (web)"
   (cd services/web && npx tsc -b && echo ok)
