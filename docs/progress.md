@@ -1615,3 +1615,39 @@ push → lint/tests/mypy/web → eval gate → 9 images: build + Trivy + push GH
 Checks (Claude): `helm template` renders all 11 Deployments with `ghcr.io/firas-eng-hub/agentbazaar/<image>:sha-86baf23`
 and the new strategy; the `sed` tested on a copy changes exactly one line; actionlint clean.
 Disk before the switch: 78 % used, 11 GB free; the new images are ≈ 770 MB compressed (shared Python base layers).
+
+### 8.4 The switch (pushed by Claude at the user's request, commit `60f6f62`)
+
+`git push`, then an Argo CD refresh (`kubectl -n argocd annotate application agentbazaar argocd.argoproj.io/refresh=normal`),
+then the pods were watched every 15 s:
+
+| Time after push | Pods on GHCR images | RAM used | Note |
+|---|---|---|---|
+| 15 s | 0/11 | 4784 Mi | Argo CD syncing |
+| 30 s | 8/11 | 3739 Mi | old pods stopped **before** new ones start (maxSurge 0): RAM goes down, not up |
+| 45 s | **11/11** | 3658 Mi | all new pods created |
+| 225 s | 11/11, all Ready, 0 restarts | 4924 Mi | back to the usual level once the agents warmed up |
+
+```
+argocd app agentbazaar: Synced Healthy 60f6f62
+every app pod: ghcr.io/firas-eng-hub/agentbazaar/<image>:sha-86baf23   READY true,true   RESTARTS 0
+free: 4.8Gi used, 2.4Gi available        df /: 82 %
+```
+Unlike the 6c restart (old + new pods together → VM froze), RAM never went above its starting level.
+
+Smoke test on the new images (`GATEWAY_URL=http://localhost/api SMOKE_EMAIL=buyer2@agentbazaar.local scripts/smoke.sh`):
+
+| Shop | Result | Same as eval gate S1? |
+|---|---|---|
+| TechZone, ThinkPad T14 | AGREED **1334** (4 rounds) | yes |
+| Medina, EliteBook 840 G8 | AGREED **1447** (5 rounds) | yes |
+| Premium, XPS 13 | FAILED at 1650 (6 rounds, buyer cap 1490) | yes |
+| Escrow | FAILED at LOCK: `wallet-service refused escrow/lock (409)`, balance unchanged 666 TND | expected: buyer2 has 666 TND < 1334; the saga refuses cleanly and no money moves |
+
+What this proves: the cluster now runs only images that CI built from `main`, tested, evaluated and scanned; Argo CD
+deployed them from a git commit with no `kubectl` or `helm` from a human; and the live negotiation gives exactly the
+prices the eval gate predicts.
+
+Disk note: 82 % after pulling the new images. The old hand-imported `agentbazaar/*:0.4.0` images are now unused, so
+when the kubelet's image GC starts at 85 % it will delete those (harmless now, unlike step 5.3 where it deleted images
+still in use).
