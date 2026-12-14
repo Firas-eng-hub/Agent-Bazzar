@@ -90,7 +90,7 @@ services:
   escrow-service:
     image: escrow-service
     config:
-      SHIP_SECONDS: "3"
+      SHIP_SECONDS: "2"
       SHIP_FAILURE_RATE: "0"     # demo: "1" makes every shipment fail -> compensation + refund
   seller-techzone:
     image: seller-agent
