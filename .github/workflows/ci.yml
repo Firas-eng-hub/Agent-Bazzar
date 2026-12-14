@@ -1,0 +1,86 @@
+# CI (step 8.1): every push to main and every pull request is linted, tested and type-checked.
+# Runs on GitHub-hosted runners (ADR 0004), never on the VM. Later steps add the eval gate (8.2),
+# image build + scan + push (8.3) and the image tag bump that Argo CD deploys (8.4).
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md"]      # a docs-only commit does not need CI
+  pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
+
+permissions:
+  contents: read                              # least privilege: these jobs only read the code
+
+concurrency:                                  # a newer push cancels the older run on the same branch
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: ruff (lint + format)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with: {enable-cache: true}
+      - run: uv sync --all-packages --all-groups --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  test:
+    name: pytest ${{ matrix.package }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false                        # show every failing package, not only the first
+      matrix:
+        package:
+          - libs/common
+          - services/gateway
+          - services/wallet-service
+          - services/catalog-service
+          - services/guardrail-service
+          - services/negotiation-service
+          - services/buyer-agent
+          - services/seller-agent
+          - services/escrow-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with: {enable-cache: true}
+      - run: uv sync --all-packages --all-groups --locked
+      - name: pytest
+        working-directory: ${{ matrix.package }}
+        run: uv run pytest -q -p no:warnings    # SQLite + fakes: no Postgres, Redis or Dapr needed
+
+  typecheck:
+    name: mypy --strict ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [wallet-service, escrow-service]   # the two services that move money
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with: {enable-cache: true}
+      - run: uv sync --all-packages --all-groups --locked
+      - name: mypy
+        working-directory: services/${{ matrix.service }}
+        run: uv run mypy app
+
+  web:
+    name: web (tsc + vite build)
+    runs-on: ubuntu-latest
+    defaults:
+      run: {working-directory: services/web}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/web/package-lock.json
+      - run: npm ci
+      - run: npm run build

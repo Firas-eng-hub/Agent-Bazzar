@@ -1150,3 +1150,205 @@ kubectl get pods -n agentbazaar      # unchanged: 10 × 2/2, 4 × 1/1
 ```
 The app kept running: Kubernetes uses the copies in k3s's own image store (containerd, imported in 4d), not Docker's.
 From step 8 on, images are built by CI and pulled from a registry, so this VM no longer needs to keep Docker copies.
+
+### 7.1 Install Argo CD (student) ✅
+```bash
+git add deploy/gitops infra/ansible docs/progress.md
+git commit -m "M4 step 7: Argo CD role and app-of-apps" && git push origin main      # d82e451
+cd infra/ansible && ansible-playbook site.yml --tags argocd --ask-vault-pass
+#   Add the Argo Helm repository   changed
+#   Install Argo CD (slim)         changed
+#   Bootstrap the app-of-apps      changed
+#   PLAY RECAP  ok=5 changed=3 failed=0
+```
+Fix (Claude): Ansible warned that `ansible_default_ipv4` (facts injected as top-level variables) is deprecated;
+`argocd_host` now uses `ansible_facts['default_ipv4']['address']`.
+
+Checks (Claude):
+```bash
+kubectl get pods -n argocd            # application-controller-0, redis, repo-server, server: 1/1 Running, 0 restarts
+kubectl get applications -n argocd    # agentbazaar Synced Healthy · root Synced Healthy · revision d82e451
+kubectl get deploy gateway -n agentbazaar -o jsonpath='{.metadata.annotations.argocd\.argoproj\.io/tracking-id}'
+#   agentbazaar:apps/Deployment:agentbazaar/gateway
+kubectl get pods -n agentbazaar       # same pods, same restart counts as before the install
+kubectl get ingress -A                # argocd-server: host argocd.192.168.74.128.nip.io, Traefik, port 80
+curl -s -o /dev/null -w '%{http_code}' http://argocd.192.168.74.128.nip.io/   # 200
+free -h; df -h /                      # RAM 4.7Gi used (Argo CD processes ≈ 410 MB) · disk 74%
+```
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Argo CD | 4 pods Running (ApplicationSet controller at 0 replicas, Dex and notifications not installed), ≈ 410 MB RAM |
+| `root` (app-of-apps) | Synced, Healthy: it created the `agentbazaar` Application from `deploy/gitops/apps/` |
+| `agentbazaar` | Synced, Healthy at git revision `d82e451`: the cluster matches `main` |
+| Hand-over | Argo CD tracks the existing objects (tracking-id annotation) instead of recreating them: **no pod restarted** |
+| UI | `http://argocd.192.168.74.128.nip.io/` answers 200 through Traefik (a host rule, next to the app's catch-all rule) |
+| Resources | RAM 4.7Gi of 7.2Gi used · disk 74% |
+
+![Step 7.1 — Argo CD pods, applications Synced/Healthy, app pods unchanged](evidence/m4/step7-1-argocd-installed.png)
+
+### 7.2 Hand-over: remove the Helm CLI release records (student) ✅
+
+**What 7.2 is about.** After 7.1 two tools "owned" the app: Argo CD, and the Helm CLI, which still remembered 9
+releases of `agentbazaar` (one Secret `sh.helm.release.v1.agentbazaar.vN` per `helm upgrade`). With two owners, a
+habitual `helm upgrade` would fight Argo CD, and a `helm uninstall` would delete the whole app. `helm uninstall` is
+not the way to clean this up either, since it deletes the resources too. So only Helm's bookkeeping is deleted: the
+objects stay, and from now on Argo CD is the only one that changes them, from git.
+```bash
+kubectl get secret -n agentbazaar -l owner=helm,name=agentbazaar      # 9 records, v1..v9
+kubectl delete secret -n agentbazaar -l owner=helm,name=agentbazaar
+helm list -n agentbazaar                                              # empty
+kubectl get applications -n argocd                                    # agentbazaar Synced Healthy · root Synced Healthy
+kubectl get pods -n agentbazaar                                       # same pods (age 45m), same restart counts
+```
+![Step 7.2 — Helm forgot the release; Argo CD still Synced/Healthy](evidence/m4/step7-2-helm-records-removed.png)
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Helm release records in `agentbazaar` | 9 → **0** (`helm list -n agentbazaar` empty) |
+| Releases still known to the Helm CLI | `dapr` and `argocd` (installed by Ansible), `traefik`, `traefik-crd`, `gateway-api-crd` (built into k3s); none in `agentbazaar` |
+| Application | still Synced / Healthy, no pod recreated |
+
+The app is now deployed **only from git, by Argo CD**. The chart is unchanged: Argo CD renders it with `helm template`.
+
+### 7.3 GitOps demo
+
+**What 7.3 is about.** GitOps makes two promises: (A) the cluster cannot drift away from git, because a manual change
+is undone; (B) deploying is a `git push`, and nobody needs cluster access. 7.3 shows both on the running app; both
+are part of the final demo (ARCHITECTURE §13: "the ArgoCD sync history").
+
+#### 7.3A Self-heal: a manual change is reverted (student) ✅
+```bash
+kubectl scale deploy/web -n agentbazaar --replicas=3      # a "manual fix" done directly in the cluster
+kubectl get deploy web -n agentbazaar -w
+```
+![Step 7.3A — before: both apps Healthy/Synced](evidence/m4/step7-3a-argocd-before.png)
+![Step 7.3A — during: agentbazaar OutOfSync/Progressing, Argo CD syncing it back](evidence/m4/step7-3a-argocd-selfheal.png)
+
+What happened (Claude, from the Kubernetes and Argo CD events, same second = 10:53:53 UTC):
+```
+replicaset/web   Created pod: web-…-sx449            # the scale to 3 creates 2 extra pods
+replicaset/web   Created pod: web-…-dhh55
+application/agentbazaar  Updated sync status: Synced -> OutOfSync
+application/agentbazaar  Updated health status: Healthy -> Progressing (Caused by apps/Deployment:agentbazaar/web)
+application/agentbazaar  Initiated automated sync to 'd82e451…'
+application/agentbazaar  Partial sync operation to d82e451… succeeded          # +3 s
+replicaset/web   Deleted pod: web-…-dhh55            # +5 s
+replicaset/web   Deleted pod: web-…-sx449
+application/agentbazaar  Updated sync status: OutOfSync -> Synced
+application/agentbazaar  Updated health status: Progressing -> Healthy        # +7 s
+```
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Drift detected | immediately: Argo CD watches the cluster, it does not wait for its 2–3 min git poll |
+| Drift fixed | web back to **1** replica (what git says) about **5 s** after the manual scale; only the `web` Deployment was re-applied (partial sync) |
+| Final state | `agentbazaar` Synced / Healthy, `web` 1/1, automated sync `Succeeded` |
+
+A change made by hand in the cluster does not survive: to change the app, you change git.
+
+#### 7.3B Deploy by commit (student) ✅
+```bash
+sed -i 's/SHIP_SECONDS: "3"/SHIP_SECONDS: "2"/' deploy/helm/agentbazaar/values.yaml     # escrow demo delay 3 s → 2 s
+git add deploy/helm/agentbazaar/values.yaml infra/ansible/roles/argocd/defaults/main.yml
+git commit -m "GitOps demo: escrow SHIP_SECONDS 3 -> 2; argocd role uses ansible_facts"    # 4e37659
+git push origin main                                                                     # d82e451..4e37659
+kubectl annotate application agentbazaar -n argocd argocd.argoproj.io/refresh=normal --overwrite   # "check git now"
+kubectl get pods -n agentbazaar -l app=escrow-service -w
+```
+![Step 7.3B — Argo CD sees the new commit: OutOfSync, Syncing](evidence/m4/step7-3b-argocd-syncing.png)
+![Step 7.3B — commit, push, escrow pod replaced](evidence/m4/step7-3b-commit-rollout.png)
+
+Checks (Claude):
+```bash
+kubectl get configmap escrow-service-config -n agentbazaar -o jsonpath='{.data.SHIP_SECONDS}'   # 2
+kubectl exec -n agentbazaar deploy/escrow-service -c app -- printenv SHIP_SECONDS                # 2 (the running app sees it)
+kubectl get application agentbazaar -n argocd -o jsonpath='{range .status.history[*]}{.id}  {.revision}  {.deployedAt}{"\n"}{end}'
+#   0  d82e451…  2026-12-14T10:44:14Z     (7.1: Argo CD takes over)
+#   1  4e37659…  2026-12-14T10:56:10Z     (7.3B: this commit)
+```
+Argo CD events: `Synced -> OutOfSync` (new commit seen) → `Sync operation to 4e37659… succeeded` (6 s later) →
+`Progressing (Caused by apps/Deployment:agentbazaar/escrow-service)` → `Healthy` (15 s later, new pod 2/2).
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Who deployed | nobody ran `helm` or `kubectl apply`: a `git push`, then Argo CD |
+| What changed in the cluster | ConfigMap `escrow-service-config` (`SHIP_SECONDS` 3 → 2) and, through the `checksum/values` annotation, **only** the escrow-service pod: new pod 2/2 in 15 s, the 13 other pods untouched |
+| No downtime | rolling update: the new escrow pod was Ready (2/2) before the old one was stopped |
+| Deploy history | Argo CD history = git commits: `d82e451` (take-over), `4e37659` (this change); rollback = `git revert` |
+| Final state | `agentbazaar` Synced / Healthy at `4e37659` |
+
+Observation: the old escrow pod shows `Error` while terminating. It stopped within ~2 s of `Stopping container`
+(no 30 s grace-period kill), so this is the exit code the app and daprd return on SIGTERM, not a crash. Worth a
+graceful-shutdown check in M5 (resiliency).
+
+**Step 7 done:** Argo CD is installed by Ansible, the app is deployed only from git (app-of-apps), drift is reverted
+automatically, and every deployment is a commit in the history.
+
+---
+
+## Step 8 — CI with GitHub Actions
+
+### 8.0 Decision: GitHub-hosted runners (ADR 0004)
+
+**What 8.0 is about.** ARCHITECTURE §9.3 planned the CI on a self-hosted runner on this VM. M4 showed the VM cannot
+afford it: image builds filled the disk until the kubelet deleted our images (5.3) and nearly evicted pods (7.0), and
+restarting all services at once froze the VM (6c). Since step 7, Argo CD deploys from git, so CI does not need to
+reach the cluster at all. Decision: CI runs on **GitHub-hosted runners** (free for public repositories), pushes images
+to **GHCR**, and commits the new image tag; Argo CD deploys it.
+
+An **ADR (Architecture Decision Record)** is a short, dated document that records one important decision: its context,
+the decision, the alternatives that were rejected and the consequences (good and bad). ADRs are numbered and never
+rewritten: a later decision supersedes an older one with a new ADR. This one is the project's 4th.
+
+| File | Change |
+|---|---|
+| `docs/decisions/0004-ci-github-hosted-runners.md` | new ADR: context (disk, CPU/RAM, GitOps), decision, 3 rejected alternatives, consequences |
+| `docs/decisions/README.md` | ADR index + 0004 |
+| `docs/ARCHITECTURE.md` §9.3 | title, "push → GHCR (public packages)", "bump image tag in values.yaml", where CI runs |
+
+### 8.1 CI workflow: lint, tests, type checks, web build (file written by Claude)
+
+**What 8.1 is about.** Until now the quality checks lived in `scripts/test-all.sh` and only ran when someone
+remembered to run it, on their own machine. 8.1 makes them automatic: every push to `main` and every pull request
+runs the same checks on a clean GitHub-hosted runner, and the result (green ✓ or red ✗) is shown on the commit and the
+pull request. It is the first gate of the pipeline; the eval gate (8.2) and the image build (8.3) come after it.
+
+`.github/workflows/ci.yml`, 4 jobs running in parallel:
+
+| Job | What it runs | Why |
+|---|---|---|
+| `lint` | `ruff check` + `ruff format --check` on the whole workspace | one style, common bugs (unused imports, mutable defaults…) |
+| `test` (matrix ×9) | `pytest` in libs/common and each of the 8 Python services, one runner each, `fail-fast: false` | 9 suites in parallel; a red package does not hide the others |
+| `typecheck` (matrix ×2) | `mypy --strict` on wallet-service and escrow-service | the two services that move money (CLAUDE.md rule) |
+| `web` | `npm ci` + `npm run build` (tsc + vite) | the React UI compiles |
+
+Design choices:
+- `uv sync --all-packages --all-groups --locked`: installs exactly `uv.lock`; CI fails if the lockfile is out of date
+  instead of silently resolving new versions. `setup-uv` caches downloads between runs; `setup-node` caches npm.
+- `permissions: contents: read`: the workflow token can only read the repo (least privilege; 8.4 will grant write
+  only to the job that bumps the tag).
+- `concurrency` + `cancel-in-progress`: a newer push to the same branch cancels the older run (saves runners).
+- `paths-ignore: docs/**, **/*.md`: a commit that only changes documentation does not run CI.
+- Tests need no infrastructure: SQLite (aiosqlite) and fakes instead of Postgres, Redis and Dapr.
+- Actions pinned to their current major versions: `actions/checkout@v7`, `astral-sh/setup-uv@v10`, `actions/setup-node@v7`.
+
+Local run before the first push (Claude), so CI starts green:
+```bash
+uv sync --all-packages --all-groups
+scripts/test-all.sh
+#   ruff: All checks passed! · 181 files already formatted
+#   pytest: common 16 · buyer-agent 42 · catalog 13 · escrow 12 · gateway 17 · guardrail 31 · negotiation 19
+#           · seller-agent 140 · wallet 28   → 318 passed
+#   mypy --strict: wallet-service 19 files, escrow-service 13 files: no issues
+#   tsc (web): ok
+docker run --rm -v "$PWD":/repo -w /repo rhysd/actionlint:latest -no-color   # no findings (exit 0)
+```
