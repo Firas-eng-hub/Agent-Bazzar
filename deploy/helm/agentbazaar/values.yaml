@@ -14,6 +14,13 @@ postgres:
 mailpit:
   image: axllent/mailpit:latest
 
+# ---- M5 step 11: tracing. Every sidecar sends its spans (OTLP gRPC) to Jaeger; UI at http://<host>/jaeger ----
+jaeger:
+  image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
+  maxTraces: 5000                # in-memory store, oldest dropped first; lost on restart (fine for a demo)
+tracing:
+  samplingRate: "1"              # 1 = trace every request (low traffic); production would sample, e.g. 0.1
+
 dapr:
   config: agentbazaar            # name of the Dapr Configuration every sidecar uses
   agents: [buyer-agent, seller-techzone, seller-medina, seller-premium]   # only these may use the LLM

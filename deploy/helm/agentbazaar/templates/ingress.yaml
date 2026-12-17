@@ -13,6 +13,12 @@ spec:
       {{- end }}
       http:
         paths:
+          - path: /jaeger              # M5 step 11: trace UI (longest prefix wins over /)
+            pathType: Prefix
+            backend:
+              service:
+                name: jaeger
+                port: {number: 16686}
           - path: /
             pathType: Prefix
             backend:

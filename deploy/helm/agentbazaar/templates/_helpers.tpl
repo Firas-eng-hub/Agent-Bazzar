@@ -7,5 +7,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/* Tracing block shared by every Dapr Configuration */}}
 {{- define "ab.daprTracing" -}}
 tracing:
-  samplingRate: "0"   # no trace backend in the cluster yet (Jaeger/OTel in M5)
+  samplingRate: {{ .Values.tracing.samplingRate | quote }}
+  otel:                          # M5 step 11: OTLP gRPC straight to Jaeger (templates/jaeger.yaml)
+    endpointAddress: "jaeger.{{ .Release.Namespace }}.svc.cluster.local:4317"
+    isSecure: false              # in-cluster plain gRPC; the sidecar-to-sidecar traffic itself stays mTLS
+    protocol: grpc
 {{- end }}

@@ -1,0 +1,81 @@
+# Jaeger v2 all-in-one (M5 step 11): OTLP receiver + in-memory trace store + query UI in one ~15 MB process.
+# No separate OpenTelemetry Collector: Jaeger v2 IS built on the collector, and the sidecars speak OTLP to it directly.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jaeger-config
+  labels: {{- include "ab.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    service:
+      extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [jaeger_storage_exporter]
+    extensions:
+      healthcheckv2:
+        use_v2: true
+        http: {endpoint: 0.0.0.0:13133}
+      jaeger_storage:
+        backends:
+          memstore:
+            memory: {max_traces: {{ .Values.jaeger.maxTraces }}}
+      jaeger_query:
+        storage: {traces: memstore}
+        base_path: /jaeger           # served behind the Ingress at /jaeger (Traefik does not strip the prefix)
+        http: {endpoint: 0.0.0.0:16686}
+    receivers:
+      otlp:
+        protocols:
+          grpc: {endpoint: 0.0.0.0:4317}
+          http: {endpoint: 0.0.0.0:4318}
+    processors:
+      batch: {}
+    exporters:
+      jaeger_storage_exporter:
+        trace_storage: memstore
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  selector: {app: jaeger}
+  ports:
+    - {name: otlp-grpc, port: 4317}
+    - {name: otlp-http, port: 4318}
+    - {name: ui, port: 16686}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: jaeger}}
+  template:
+    metadata:
+      labels: {app: jaeger}
+      annotations:
+        checksum/config: {{ .Values.jaeger | toJson | sha256sum | trunc 16 }}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: jaeger
+          image: {{ .Values.jaeger.image }}
+          args: ["--config", "/etc/jaeger/config.yaml"]
+          ports: [{containerPort: 4317}, {containerPort: 4318}, {containerPort: 16686}, {containerPort: 13133}]
+          readinessProbe:
+            httpGet: {path: /status, port: 13133}
+            periodSeconds: 10
+          volumeMounts: [{name: config, mountPath: /etc/jaeger}]
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}    # {{ .Values.jaeger.maxTraces }} traces of ~30 spans fit well below this
+      volumes:
+        - name: config
+          configMap: {name: jaeger-config}

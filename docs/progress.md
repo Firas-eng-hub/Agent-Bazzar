@@ -2157,3 +2157,62 @@ step also exposed one cause behind three symptoms: on Ubuntu 26.04, the containe
 process from signalling itself. That broke Postgres (step 5), made clean stops look like crashes (10.1) and silently
 blocked Dapr's hot reload (10.5). Each time it was worked around in our own code or chart, without weakening
 AppArmor. Step 14 (Chaos Mesh) will reuse this outage test, automated and on more targets.
+
+## Step 11 — Distributed tracing (Jaeger)
+
+**What step 11 is about.** A purchase today crosses up to 10 processes: browser → gateway → buyer-agent (workflow)
+→ negotiation actor → guardrail → 3 seller agents → escrow saga → wallet, catalog, SMTP. When something is slow or
+fails, as with the unexplained 2.3 s `/shops` calls seen in step 10.6, we have to read 10 log streams and match
+timestamps by hand. ARCHITECTURE §9.5 sets the goal: **one negotiation = one trace**, a single timeline that
+shows every hop, its duration and its errors. Every Dapr sidecar can already produce spans, but its tracing is set
+to `samplingRate: "0"` because there was nowhere to send them. Step 11 adds that place (Jaeger), turns sampling
+on, and then checks whether the spans really join into one trace per purchase.
+
+### 11.0 Design decisions (Claude, from the Dapr and Jaeger docs)
+
+| Question | Decision | Why |
+|---|---|---|
+| Which backend? | **Jaeger v2.23.0 all-in-one**, in-memory store (`max_traces: 5000`) | one process: OTLP receiver + store + UI. Measured locally in Docker: **≈ 12 MiB RAM** idle, 180 MB image |
+| OpenTelemetry Collector in front (ARCHITECTURE §9.5)? | **no, not now** | Jaeger v2 *is* built on the OTel Collector; sidecars send OTLP to it directly. A separate collector would add RAM only to forward. It can come back if metrics or logs need it (step 12) |
+| How do spans get there? | Dapr `Configuration.tracing.otel`: `jaeger.<ns>.svc.cluster.local:4317`, gRPC, `samplingRate: "1"` | every sidecar already uses the shared `ab.daprTracing` helper (both Configurations: `agentbazaar` and `wallet-service-config`) |
+| Where is the UI? | same Ingress, path `/jaeger` (Jaeger `base_path: /jaeger`) | one entry point, like the app. ⚠️ no login: fine on the lab VM, a real deployment would put auth in front |
+| How does the new Configuration reach the sidecars? | `checksum/dapr` annotation (was `checksum/resiliency`) over `dapr.yaml` + `resiliency.yaml` | hot reload is blocked by AppArmor (10.5), so every Dapr change must restart the Dapr pods |
+| Is that enough for one trace per purchase? | **to be measured (11.3)** | Dapr docs: *"when there are more than two services, you're responsible for propagating the trace headers between them"*, and *"No helper methods are exposed in Dapr SDKs"*. Our services do not forward `traceparent` yet; workflows and actors are not covered by the docs. So we look first, then fix (11.4) |
+
+**What the research changed in the plan.** The Dapr and Jaeger docs confirm the design above, with one important
+limit: **Dapr links a trace across a single hop only.** When service A calls service B, A's sidecar creates the
+`traceparent` header and B's sidecar continues the same trace. But when B then calls C, the trace stays one only if
+**B's own code** copies the `traceparent` it received onto its outgoing call. With three or more services in a row,
+which is every purchase here, forwarding the header is the application's job, and the Dapr SDKs give no helper for
+it. So step 11 is split: first Jaeger and sidecar tracing (chart only), look at what real traces look like, then
+forward the trace context in our code where the traces break. And because the Jaeger v2 config format is new
+(v2 is built on the OpenTelemetry Collector), the config was **tested locally in Docker before it went into the
+chart**, so that a mistake is found on the laptop and not as a CrashLoop in the cluster.
+
+Local test of the Jaeger config before it went into the chart (Docker, scratch dir):
+```
+$ docker run … cr.jaegertracing.io/jaegertracing/jaeger:2.23.0 --config /cfg/config.yaml
+UI   GET  /jaeger/                → 200
+     GET  :13133/status          → {"healthy":true,"status":"StatusOK"}
+OTLP POST :4318/v1/traces        → 200   (one test span, service "probe")
+API  GET  /jaeger/api/v3/services → {"services":["probe"]}
+     GET  /jaeger/api/traces/<id> → {"data":[{"traceID":"5b8e…","spans":[…]}]}
+docker stats → 11.55 MiB
+```
+
+### 11.1 Files (written by Claude)
+
+| File | What |
+|---|---|
+| `deploy/helm/agentbazaar/templates/jaeger.yaml` | ConfigMap (Jaeger v2 config: OTLP gRPC 4317 / HTTP 4318 → memory store → query UI on 16686 under `/jaeger`, health on 13133), Service, Deployment (non-root uid 10001, readiness `/status`, 64Mi request / 256Mi limit) |
+| `deploy/helm/agentbazaar/values.yaml` | `jaeger: {image, maxTraces: 5000}`, `tracing: {samplingRate: "1"}` |
+| `deploy/helm/agentbazaar/templates/_helpers.tpl` | `ab.daprTracing`: `samplingRate` from values + `otel: {endpointAddress: jaeger.<ns>…:4317, isSecure: false, protocol: grpc}` |
+| `deploy/helm/agentbazaar/templates/ingress.yaml` | path `/jaeger` → `jaeger:16686`, before `/` → web |
+| `deploy/helm/agentbazaar/templates/services.yaml` | `checksum/resiliency` → `checksum/dapr` (Configuration + Components + Resiliency) |
+
+```
+$ helm lint deploy/helm/agentbazaar                  → 1 chart(s) linted, 0 chart(s) failed
+$ helm template … | grep -c checksum/dapr            → 10
+$ kubectl apply --dry-run=server -f rendered.yaml    → configmap/jaeger-config, service/jaeger, deployment.apps/jaeger created (server dry run)
+```
+Chart-only change: no CI run, no new app image (step 10.5). Argo CD adds Jaeger and restarts the 10 Dapr pods.

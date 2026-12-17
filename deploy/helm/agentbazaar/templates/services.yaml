@@ -40,9 +40,9 @@ spec:
       annotations:
         checksum/values: {{ toJson $svc | sha256sum | trunc 16 }}   # values change → pod restarts
         {{- if not $svc.noDapr }}
-        # daprd cannot hot-reload Resiliency here (its SIGHUP to itself is denied by AppArmor, step 10.5):
-        # a policy change restarts the Dapr pods instead (same image, no CI, no new disk)
-        checksum/resiliency: {{ include (print $.Template.BasePath "/resiliency.yaml") $ | sha256sum | trunc 16 }}
+        # daprd cannot hot-reload its Configuration, Components or Resiliency here (its SIGHUP to itself is
+        # denied by AppArmor, step 10.5): any change to them restarts the Dapr pods (same image, no CI, no new disk)
+        checksum/dapr: {{ print (include (print $.Template.BasePath "/dapr.yaml") $) (include (print $.Template.BasePath "/resiliency.yaml") $) | sha256sum | trunc 16 }}
         dapr.io/enabled: "true"
         dapr.io/app-id: {{ $name }}
         dapr.io/app-port: "{{ $port }}"
