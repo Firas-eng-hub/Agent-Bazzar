@@ -25,6 +25,7 @@ source = { editable = "libs/common" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
+    { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
@@ -42,6 +43,7 @@ requires-dist = [
     { name = "dapr-agents", marker = "extra == 'agents'", specifier = ">=1.1.1" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.11" },
+    { name = "uvicorn", specifier = ">=0.32" },
 ]
 provides-extras = ["agents"]
 

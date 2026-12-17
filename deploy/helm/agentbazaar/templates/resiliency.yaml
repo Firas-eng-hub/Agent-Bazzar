@@ -1,0 +1,50 @@
+# Dapr resiliency (M5 step 10): what a sidecar does when a call fails or hangs.
+# Applied by every sidecar in the namespace. Retries only where the operation is idempotent.
+apiVersion: dapr.io/v1alpha1
+kind: Resiliency
+metadata:
+  name: agentbazaar
+  labels: {{- include "ab.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"   # exist before the pods start: daprd reads it only at startup
+spec:
+  policies:
+    timeouts:
+      backend: 5s              # wallet / catalog answer in milliseconds; 5 s means "stuck"
+      llm: 10s                 # one Groq call; the talker gives up after 8 s anyway
+    retries:
+      # wallet + catalog: escrow steps are idempotent by escrowId, reads are safe.
+      # Only "the callee is down or overloaded" codes: a 4xx (409 no stock, 403 ACL) is an answer,
+      # retrying it is wasted work. Exponential: ~0.5 s, 0.75 s, 1.1 s … capped at 2 s.
+      transient:
+        policy: exponential
+        maxInterval: 2s
+        maxRetries: 3
+        matching:
+          httpStatusCodes: "502-504"
+          gRPCStatusCodes: "4,14"  # DEADLINE_EXCEEDED, UNAVAILABLE
+      statestore:
+        policy: constant
+        duration: 200ms
+        maxRetries: 3
+    circuitBreakers:
+      # after 5 failures in a row, stop calling for 30 s (fail fast), then let 1 test call through
+      backend:
+        maxRequests: 1
+        timeout: 30s
+        trip: consecutiveFailures > 5
+      # Groq free tier answers 429 in bursts: after 3 failures stop calling for 30 s, so agents
+      # use their template text at once instead of waiting 8 s per turn (prices never depend on it)
+      llm:
+        maxRequests: 1
+        timeout: 30s
+        trip: consecutiveFailures > 3
+  targets:
+    apps:
+      wallet-service: {timeout: backend, retry: transient, circuitBreaker: backend}
+      catalog-service: {timeout: backend, retry: transient, circuitBreaker: backend}
+    components:
+      statestore:
+        outbound: {retry: statestore}
+      llm:
+        outbound: {timeout: llm, circuitBreaker: llm}

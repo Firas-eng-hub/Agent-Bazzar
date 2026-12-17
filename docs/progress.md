@@ -1715,3 +1715,182 @@ the security scan; git holds the exact version running; and a change reaches the
 unused images by itself (84 %, no DiskPressure, no eviction). Claude then removed the tools it had pulled for checks
 (Trivy image + its vulnerability DB volume, actionlint, shellcheck): **77 %, 11 GB free**. Each deploy adds about
 0.8 GB of new layers until GC removes the old tag, so a deploy should not be started above ~80 %.
+
+---
+
+# M5 progress log — production-like (resiliency, observability, autoscaling, chaos)
+
+M5 (ARCHITECTURE §12) turns the working platform from M4 into one that can be **watched** (traces, metrics,
+dashboards), that **holds up when parts fail** (Dapr resiliency, graceful shutdown), that **scales with load** (KEDA)
+and whose failure handling is **tested on purpose** (Chaos Mesh). Same working style as M4: Claude writes the files,
+commands are run step by step, and every command and its output is logged here.
+
+## Step 9 — Memory budget before M5 (2026-12-14)
+
+**What step 9 is about.** M4 ended with a complete platform, but almost no spare memory: on a 7.2 GB VM, 2.5 Gi was
+still available and the system was already using 1.3 Gi of swap. M5 wants to add a lot: a tracing backend, Prometheus,
+Grafana, maybe Loki, KEDA and Chaos Mesh, about 1.5 GB according to ARCHITECTURE §10. In M4 we already saw what
+happens when memory runs out: one `kubectl rollout restart` of every deployment froze the VM. So before installing
+anything, step 9 measures where the memory goes today (the "before" picture for the report), looks for what can be
+freed without losing a feature, and sets the budget each later step has to respect.
+
+### 9.1 Measure (commands run by Claude at the student's request)
+
+```
+$ free -h; df -h /
+               total        used        free      shared  buff/cache   available
+Mem:           7.2Gi       4.7Gi       166Mi        33Mi       2.6Gi       2.5Gi
+Swap:          3.8Gi       1.3Gi       2.4Gi
+/dev/sda2        50G   35G   13G  73% /
+
+$ ps -eo rss,comm --sort=-rss | head -20          (RSS in KB)
+1086332 k3s-server          ← API server + kubelet + containerd shim management + SQLite (kine), one process
+ 256952 claude              ← the coding assistant session itself
+ 213832 uvicorn  211204 uvicorn  210712 uvicorn  210632 uvicorn     ← the 4 agents (buyer + 3 sellers, Dapr Agents)
+ 151776 argocd-applicat     ← Argo CD application controller
+ 146616 containerd
+ 103912 scheduler  94292 scheduler  92792 scheduler                 ← 3 × dapr-scheduler
+  83592 uvicorn  82260 uvicorn  74076 uvicorn  71916 uvicorn ...    ← the 5 plain services
+  72348 firefox             ← browser left open on the Argo CD UI
+```
+(`kubectl top` is not available: the k3s role starts the server with `--disable metrics-server`, so memory is read
+from the host.)
+
+### 9.2 Can the 3 Dapr schedulers become 1?
+
+The Dapr role installs the chart with `global.ha.enabled: false`, yet three `dapr-scheduler-server` pods run (≈ 290 MB):
+
+```
+$ helm get values dapr -n dapr-system
+global: {ha: {enabled: false}, logAsJson: true, mtls: {enabled: true}}
+$ kubectl get statefulset dapr-scheduler-server -n dapr-system -o jsonpath='{.spec.replicas}'
+3
+$ helm show values / templates of dapr-1.19.2.tgz → charts/dapr_scheduler/templates/dapr_scheduler_statefulset.yaml
+spec:
+  replicas: 3                     ← hard-coded, not a value
+args: --etcd-embed=true --etcd-initial-cluster dapr-scheduler-server-0=…,-1=…,-2=…
+```
+
+The scheduler embeds **etcd**, and the three pods form one etcd cluster. etcd needs a majority (2 of 3) to accept any
+write. The chart does not let us change the replica count. Scaling the StatefulSet to 1 by hand would leave one member
+out of three, so it would never reach a majority, and workflow timers, actor reminders and the escrow cron would stop.
+Helm or Ansible would also put it back to 3. **Decision: keep 3 schedulers.** They are the price of durable reminders
+in Dapr 1.19.
+
+### 9.3 The M5 budget
+
+| Item | MB |
+|---|---|
+| available now | ≈ 2 500 |
+| safety margin (rollouts with `maxSurge: 0`, Postgres/Redis spikes, the build of an image) | − 600 |
+| **budget for everything M5 installs** | **≈ 1 900** |
+| freed by closing Firefox on the VM when not in use | + 70 |
+
+| Planned (lean choices) | Estimate MB |
+|---|---|
+| step 10 resiliency + graceful shutdown (Dapr CRD + code) | 0 |
+| step 11 Jaeger all-in-one, in-memory storage, OTLP in | ≈ 100 |
+| step 12 Prometheus (server only) + Grafana | ≈ 400 |
+| step 12 Loki + Alloy (only if still within budget) | ≈ 250 |
+| step 13 KEDA (operator + metrics server) | ≈ 150 |
+| step 14 Chaos Mesh (controller + 1 daemon, no dashboard) | ≈ 200 |
+| **total** | **≈ 1 100** |
+
+**Results**
+
+| Check | Result |
+|---|---|
+| RAM available before M5 | 2.5 Gi (swap 1.3 Gi in use) |
+| disk before M5 | 73 %, 13 GB free |
+| biggest consumers | k3s-server 1.06 GB, 4 agents ≈ 210 MB each, Dapr schedulers 3 × ≈ 95 MB, Argo CD controller 150 MB |
+| Dapr scheduler 3 → 1 | ❌ not possible: hard-coded in chart 1.19.2, etcd quorum needs 2 of 3 |
+| M5 plan fits in the budget | ✅ ≈ 1.1 GB planned of ≈ 1.9 GB, re-measured after each step |
+
+What this proves: the M5 additions are sized before they are installed. Every later step ends with a `free -h`
+line, so the report can show memory step by step.
+
+## Step 10 — Resiliency and graceful shutdown
+
+**What step 10 is about.** Up to now every service assumed that the others are always there. When the gateway
+calls the wallet and the wallet is restarting, the call fails at once and the user sees an error. When Groq answers
+`429 rate limit` (it does, in bursts, on the free tier), each agent turn waits up to 8 s before it falls back to its
+template text. And every time a pod was stopped, even cleanly by a deploy, Kubernetes showed it as `Error`. M4
+step 7 noticed this and left it for M5. Step 10 teaches the platform to expect failures: the **Dapr sidecars**
+retry short outages, give up on calls that hang, and stop calling a dependency that keeps failing (circuit breaker).
+The services also **stop cleanly** when Kubernetes asks them to. None of this adds a pod or any memory. It prepares
+the ground for step 14, where Chaos Mesh breaks things on purpose.
+
+### 10.1 Why do stopped pods end in `Error`? (diagnosis by Claude)
+
+One pod deleted on purpose (`kubectl delete pod`: the ReplicaSet recreates it, Argo CD sees no drift), while
+watching the exit code of each container and following the logs:
+
+```
+$ kubectl delete pod -n agentbazaar escrow-service-5bd754546c-h7r9l --wait=false
+container states every 0.5 s:   3s  app=1/Error  daprd=0/Completed
+
+app log (end):
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+durabletask-worker INFO: Worker shutdown completed          ← the workflow worker stopped cleanly
+INFO:     Application shutdown complete.
+INFO:     Finished server process [1]
+Traceback (most recent call last):
+  File ".../uvicorn/server.py", line 346, in capture_signals
+    signal.raise_signal(captured_signal)
+PermissionError: [Errno 13] Permission denied
+
+daprd log (end): ... Workflow engine stopped ... Actor runtime stopped ... Daprd shutdown gracefully
+```
+
+So the **shutdown itself was clean** (in ~1.3 s, both containers). The failure comes afterwards: uvicorn 0.55
+re-sends the signal it caught to its own process, so that the exit looks like "killed by SIGTERM". Inside our pods
+that system call is refused. A one-line proof in a running pod:
+
+```
+$ kubectl exec -n agentbazaar deploy/gateway -c app -- python -c "import signal; \
+    signal.signal(signal.SIGUSR1, lambda *a: print('handler ran')); signal.raise_signal(signal.SIGUSR1)"
+PermissionError: [Errno 13] Permission denied
+```
+
+A process may not even signal itself. This is the same Ubuntu 26.04 AppArmor rule (containerd profile stacking) that
+blocked Postgres in step 5 (`apparmor="DENIED" operation="signal"`). Turning AppArmor off for 8 services would
+weaken security for a cosmetic exit code, so the fix is in our code instead.
+
+### 10.2 Files (written by Claude)
+
+| File | What |
+|---|---|
+| `libs/common/src/agentbazaar_common/serve.py` | starts the app factory with uvicorn through `GracefulServer`: same graceful shutdown (requests drained, lifespan shutdown: workflow worker stopped, HTTP client closed), but a shutdown caused by SIGTERM ends with **exit 0** instead of re-raising the signal |
+| `libs/common/tests/test_serve.py` | plain uvicorn re-raises SIGTERM (the bug, pinned so a uvicorn upgrade that changes it is noticed); `GracefulServer` does not, and restores the original signal handler |
+| `libs/common/pyproject.toml`, `uv.lock` | `uvicorn>=0.32` (all 8 services already had it) |
+| `services/*/Dockerfile` ×8 | `CMD ["python", "-m", "agentbazaar_common.serve", "app.main:create_app", "--port", "8000"]` |
+| `deploy/helm/agentbazaar/templates/resiliency.yaml` | Dapr `Resiliency` resource (below), sync wave −1 so it exists before the new pods start |
+
+The resiliency policy. Every sidecar applies it to the calls it **makes**:
+
+| Target | Timeout | Retry | Circuit breaker | Why |
+|---|---|---|---|---|
+| app `wallet-service` | 5 s | exponential, max 3, only on 502–504 / gRPC 4, 14 | open after > 5 failures in a row, for 30 s | escrow steps are idempotent by `escrowId` (BR), so a retry cannot pay twice; a 4xx (409, 403 ACL) is an answer, not a failure, so it is never retried |
+| app `catalog-service` | 5 s | same | same | reserve / release / confirm are idempotent by `escrowId` |
+| component `statestore` (Redis) | none | constant 200 ms, max 3 | none | a Redis blip should not fail an actor turn or a workflow step |
+| component `llm` (Groq) | 10 s | **none** | open after > 3 failures in a row, for 30 s | while open, agents get an error at once and use their template text: no 8 s wait per turn. Prices never depend on the LLM, so this is safe |
+
+Not targeted on purpose: **pub/sub** (Redis Streams already redelivers; Dapr's docs say a policy there adds retries
+on top and causes duplicate bursts), the **sellers** and the **negotiation actor** (a turn is not a plain idempotent
+call; the actor already retries a turn with the same instance id).
+
+Local checks:
+```
+$ cd libs/common && uv run ruff check . && uv run ruff format --check . && uv run pytest -q
+18 passed
+$ helm lint deploy/helm/agentbazaar
+1 chart(s) linted, 0 chart(s) failed
+
+# real shutdown with the new entrypoint (guardrail-service on the VM, then SIGTERM):
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [453987]
+exit=0
+```

@@ -15,4 +15,5 @@ COPY services/catalog-service/app ./app
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
 USER 10001
 EXPOSE 8000
-CMD ["uvicorn", "--factory", "app.main:create_app", "--host", "0.0.0.0", "--port", "8000"]
+# exits 0 after a graceful SIGTERM shutdown (see libs/common/.../serve.py)
+CMD ["python", "-m", "agentbazaar_common.serve", "app.main:create_app", "--port", "8000"]
