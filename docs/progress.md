@@ -2094,3 +2094,66 @@ restart of about 1 minute.
 $ helm lint deploy/helm/agentbazaar          → 1 chart(s) linted, 0 chart(s) failed
 $ helm template … | grep -c checksum/resiliency  → 10   (the 10 Dapr deployments; web has no sidecar)
 ```
+
+### 10.6 Push + outage test (run by Claude at the student's request) ✅
+
+```
+$ git commit -m "M5 step 10.6: restart Dapr pods when the resiliency policy changes (hot reload blocked by AppArmor)"
+$ git push                                   7b9ff5e..91ae1de  main -> main         (12:27:09)
+$ gh run list                                → no run for 91ae1de (chart-only, step 10.5 rule)
+$ kubectl get application agentbazaar -n argocd   → Synced 91ae1de (Argo CD polls git every ~3 min)
+$ kubectl get pods -n agentbazaar            → the 10 Dapr pods restarted 12:31:36–12:32:15, all 2/2;
+                                               web (no sidecar) kept its pod from 12:17:34
+$ kubectl get deploy gateway -o jsonpath='{…annotations.checksum/resiliency}'   → 68e869ed983508dc
+gateway daprd 12:32:18.97  Loading Resiliency configuration: agentbazaar
+```
+After the rollout: RAM 2.5 Gi available, disk 80 % (the image layers of the 10.5 commit-A rollout; this one added none).
+
+The same outage test as 10.4c and 10.5:
+```
+  t (s)  HTTP  time (s)
+   0.0   502   5.10      ← retries, then fail
+   9.2   502   0.02      ← breaker open, fail fast
+  16.7   502   0.02      ← last error
+  17.3   200   2.38      ← half-open test call OK
+  20.3   200   0.04      ← normal
+12:33:50.2  catalog pod deleted
+12:33:51.1  Retrying in 670ms…      12:33:54.4  Retrying in 749ms…
+12:33:55.6  Circuit breaker "catalog-service:shops" changed state from closed to open
+12:34:05.6  … from open to half-open                     ← 10.0 s after opening: the NEW policy
+12:34:06    new catalog pod Ready                        (outage 15.8 s)
+12:34:08.0  … from half-open to closed
+```
+
+**Before / after** (same test, same pod, same `maxSurge: 0` restart):
+
+| | 10.4c (30 s breaker) | 10.5 (10 s in git, not applied) | **10.6 (10 s applied)** |
+|---|---|---|---|
+| real outage (pod deleted → new pod Ready) | 14.4 s | 22.6 s | 15.8 s |
+| breaker open time (log) | 30.3 s | 30.5 s | **10.0 s** |
+| errors seen by users (first → last 502) | ≈ 38 s | ≈ 37 s | **≈ 17 s** |
+| errors after catalog was back | 24 s | 16 s | **2 s** |
+
+Side observation, left for the metrics step: about every 22 s one `/shops` call takes ~2.3 s instead of ~30 ms
+(t = 39.7, 62.0 s). This also happened before the outage, so it is not caused by the breaker. Step 12's latency
+dashboards should show where the time goes.
+
+**Step 10 results**
+
+| Check | Result |
+|---|---|
+| stopped pods report a clean exit | ✅ `app=0/Completed daprd=0/Completed` (was `app=1/Error`) |
+| Dapr Resiliency loaded by every sidecar (wallet, catalog, statestore, llm targets) | ✅ |
+| retries with backoff, only on 502–504 / gRPC 4, 14 | ✅ `Retrying in …ms` in the caller's sidecar |
+| circuit breaker: open → fail fast (~20 ms) → half-open → closed | ✅ |
+| breaker tuned from a measurement, 30 s → 10 s | ✅ user-visible errors 38 s → 17 s for a ~15 s outage |
+| chart-only commits skip CI, Argo CD applies them | ✅ `7b9ff5e`, `91ae1de`: no CI run, no new image |
+| Dapr hot reload of Resiliency | ❌ blocked by AppArmor (`Failed to send SIGHUP signal: permission denied`) → replaced by `checksum/resiliency`: a policy change restarts only the Dapr pods |
+| extra RAM | 0 (2.5 Gi available, as before step 10) |
+
+What step 10 proves: failures are now handled by the platform. Retries, timeouts and fail-fast are declared once,
+applied by every sidecar, visible in the logs and measured. The numbers were tuned from a test, not guessed. The
+step also exposed one cause behind three symptoms: on Ubuntu 26.04, the containerd AppArmor profile stops a
+process from signalling itself. That broke Postgres (step 5), made clean stops look like crashes (10.1) and silently
+blocked Dapr's hot reload (10.5). Each time it was worked around in our own code or chart, without weakening
+AppArmor. Step 14 (Chaos Mesh) will reuse this outage test, automated and on more targets.
