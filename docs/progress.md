@@ -2570,3 +2570,103 @@ $ docker run --rm --entrypoint promtool prom/prometheus:v3.17.0 check config pro
 ```
 Chart-only change: no CI. Argo CD adds Prometheus + Grafana and restarts the 10 Dapr pods (`checksum/dapr`: the
 Configuration changed). Disk 77 %, RAM 2.4 Gi available before the deploy.
+
+### 12.2 Deploy, and the first problem: Grafana never became Ready (Claude)
+
+```
+$ git commit -m "M5 step 12.1: Prometheus + Grafana …" && git push            → 7e22521 (chart only, no CI run)
+$ kubectl get application agentbazaar -n argocd   → Synced, revision 7e22521; the 10 Dapr pods restarted (checksum/dapr)
+$ kubectl exec deploy/prometheus -- wget -qO- localhost:9090/api/v1/targets
+11 targets, all up: buyer-agent 0.019s, gateway 0.022s, wallet-service 0.044s, seller-premium 0.117s, catalog-service,
+guardrail-service, negotiation-service, escrow-service 0.015s, seller-medina, seller-techzone, prometheus
+prometheus_tsdb_head_series 852                     (≈ 85 series per sidecar after the keep-list)
+```
+
+Prometheus worked at once. **Grafana stayed `0/1 Running` for over 20 minutes** (`readiness: connection refused`)
+with ~150 % CPU, its log crawling through first-start migrations. Looking at its cgroup:
+
+```
+memory.current 266416128   memory.max 268435456     ← at the 256Mi limit
+memory.events  max 1  oom_kill 0                    ← no OOM kill, so Kubernetes saw nothing wrong
+memory.stat    anon 154 MB  file 99 MB  pgmajfault 6787
+```
+
+**Lesson: a memory limit can hurt without an OOM kill.** Grafana's heap (~150 MB) plus the page cache of its own
+very large binary did not fit in 256 Mi. The kernel kept evicting code pages and reading them back from disk
+(6 787 *major* page faults), so Grafana ran at disk speed. No restart, no event: only the cgroup counters showed it.
+Fix (commit 1d97f85): limit 512Mi, plus a 1Gi **PVC** for Grafana's SQLite, so the first-start migrations run once
+and not after every restart. Result: synced 272 s after the push, **Ready 84 s later**, `/grafana/api/health` →
+`{"database": "ok", "version": "13.3.3"}`.
+
+### 12.3 The purchase, and two wrong panels (Claude)
+
+```
+$ scripts/smoke.sh 1500 8        → intent int-90ebea90bc68 DECIDED: medina, Lenovo IdeaPad 5, 1003 TND
+                                   escrow esc-954654f7… COMPLETED;  scripts/wallet-reset.sh → u42 5000, u7 2000
+```
+
+Then every panel query was run against Prometheus. Most were right, two were not:
+
+| Panel | Showed | Real value | Why | Fix (commit 8d09542) |
+|---|---|---|---|---|
+| Escrows completed | **0** | 1 (`dapr_runtime_workflow_execution_count{…escrow_workflow, success} 1`) | a counter series is *born* at 1. `increase()` needs two samples, so the step from "no series" to 1 is invisible. With one purchase per test, every count was 0 | `max_over_time(counter[$__range])`: the counter's value, counted since the sidecars started |
+| Resiliency activations | statestore "retry" **380** | real retries: 0 | `dapr_resiliency_count` counts every call that *passes through* a policy, not the times a policy fired | `dapr_resiliency_activations_total` |
+
+The right metric immediately showed something: `dapr_resiliency_activations_total{app_id="gateway", policy="timeout",
+target="app_wallet-service"} = 2`: **the gateway's 5 s timeout to wallet-service fired twice** (the slow first calls
+after the pod restart, see the 4.4 s first-call latency in step 11). Step 11's trace showed it once; metrics count it.
+
+### 12.4 After a VM reboot, the same Grafana problem at 512Mi (Claude)
+
+The VM was rebooted (and grew to 9 vCPU / 11 GiB RAM). After the reboot the dashboard said
+**"Failed to load dashboard: no available server"** (Traefik: no Ready Grafana pod), its readiness probe timed out,
+the load average stayed at ~20. Same diagnosis, bigger numbers:
+
+```
+memory.current 536166400  memory.max 536870912     anon 329 MB  file 186 MB
+memory.events  max 92  oom_kill 0                   pgmajfault 14411
+memory.pressure  full avg60=28.90                    ← the pod was completely stalled on memory 29 % of the time
+```
+
+Fix (commit b9204a2): limit **768Mi** (request 256Mi) and `GOMEMLIMIT=400MiB`: the Go garbage collector now works
+harder *before* the heap reaches the cgroup limit, instead of the kernel evicting code pages. Measured afterwards:
+
+```
+anon 259M (stable, under GOMEMLIMIT)   file 495M (page cache, reclaimable)   pgmajfault 298 → 335 in 75 s
+GET /grafana/api/health → 200 in 0.008 s
+```
+
+The purchase was rerun after the reboot (`smoke.sh 1500 8` → medina, 1003 TND, escrow COMPLETED, wallets reset).
+
+**Evidence (screenshot):** [step12-grafana-platform.png](evidence/m5/step12-grafana-platform.png): the dashboard
+**AgentBazaar — platform** after the two purchases.
+
+What the dashboard says, with no code added to any service:
+
+| Panel | Value | Reading |
+|---|---|---|
+| Escrows completed / failed | 2 / 0 | both purchases paid through the saga |
+| Intents finished | 2 success | one intent workflow per purchase |
+| Negotiation turns | 44 | actor reminders, about 22 turns per purchase (3 sessions each) |
+| LLM failure ratio | **33.5 %** | one LLM call in three fails (Groq 429 rate limits, plus calls refused by the open `llm` breaker). The negotiations still finish, because prices never depend on the LLM (fallback text). To fix before M6 |
+| LLM latency p95 | up to ~4 s (buyer, medina), ~0.9 s (premium) | the LLM is the slowest step of a turn |
+| Latency p95 buyer → negotiation | ~10 s | the buyer's polling of the sessions (`intent_poll_sessions` activity p95 4.75 s) |
+| 5xx responses | none | |
+| Open circuit breakers | none | |
+| Resiliency activations | gateway timeout → wallet-service | see 12.3 |
+
+**Results of step 12**
+
+| Check | Result |
+|---|---|
+| Prometheus discovers every sidecar by its port name | 11/11 targets up, scrape 15–120 ms |
+| Cardinality under control (keep-list + `increasedCardinality: false`) | 852 series at start, 3 502 after two purchases (≈ 350 per sidecar) |
+| Dashboards as code | dashboard + data sources from git; the UI is read-only (anonymous Viewer); a fix is a commit |
+| Purchases, LLM health, call latencies, breakers visible | yes, all panels show data (screenshot) |
+| Grafana stable after a reboot | yes at 768Mi + GOMEMLIMIT (256Mi and 512Mi thrashed: 6 787 and 14 411 major faults) |
+
+**What it proves:** the platform's own sidecars already measure purchases, negotiations, LLM calls and resiliency,
+so a dashboard needs no code in the services, only a well-chosen query. It also showed two traps a report should
+mention: a counter's first increment is invisible to `increase()`, and a pod can be throttled by its memory limit
+for 20 minutes without one OOM kill or Kubernetes event. Only the cgroup counters showed it. **Still open:** LLM
+tokens/cost (needs code in the agents), the 33.5 % LLM failure rate (Groq 429s).
