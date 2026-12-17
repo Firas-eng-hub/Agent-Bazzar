@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from agentbazaar_common.dapr import DaprInvokeError, DaprInvoker
-from agentbazaar_common.tracing import TraceContextMiddleware
+from agentbazaar_common.tracing import TraceContextMiddleware, instrument_grpc
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -45,6 +45,7 @@ def create_app(
 
             runtime = wf.WorkflowRuntime()
             intent.register(runtime, cfg)
+            instrument_grpc()  # the intent workflow joins the caller's trace (step 11.4)
             app.state.workflows = DaprWorkflows()
         else:
             app.state.workflows = workflows

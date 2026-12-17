@@ -1,5 +1,4 @@
 import asyncio
-import json
 from typing import Any
 
 import httpx
@@ -40,12 +39,12 @@ def test_use_restores_a_saved_trace_and_ignores_none() -> None:
     assert tracing.current_traceparent() is None
 
 
-def test_invoker_forwards_the_trace_on_calls_and_workflow_starts() -> None:
+def test_invoker_forwards_the_trace_on_every_call() -> None:
     sent: list[httpx.Request] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         sent.append(req)
-        return httpx.Response(202 if "workflows" in req.url.path else 200, json={})
+        return httpx.Response(200, json={})
 
     async def run() -> None:
         dapr = DaprInvoker(base_url="http://sidecar", transport=httpx.MockTransport(handler))
@@ -54,12 +53,8 @@ def test_invoker_forwards_the_trace_on_calls_and_workflow_starts() -> None:
             with tracing.use(TP):
                 await dapr.invoke("catalog-service", "shops")
                 await dapr.publish("pubsub", "intent.created", {"a": 1})
-                await dapr.start_workflow("intent_workflow", "int-1", {"x": 1})
+                await dapr.save_state("statestore", "k", {"x": 1})
 
     asyncio.run(run())
     assert "traceparent" not in sent[0].headers
     assert [r.headers["traceparent"] for r in sent[1:]] == [TP, TP, TP]
-    start = sent[3]
-    assert start.url.path == "/v1.0/workflows/dapr/intent_workflow/start"
-    assert start.url.params["instanceID"] == "int-1"
-    assert json.loads(start.content) == {"x": 1}

@@ -5,7 +5,9 @@ Dapr links a trace across one hop only: when B receives a call from A, B's code 
 - `TraceContextMiddleware` puts the incoming `traceparent` into the OpenTelemetry context
   (a contextvar), for the duration of the request;
 - `headers()` gives that context back as headers; `DaprInvoker` adds them to every call;
-- `use(traceparent)` restores a saved trace where no request carries one (actor reminders).
+- `use(traceparent)` restores a saved trace where no request carries one (actor reminders);
+- `instrument_grpc()` puts it into gRPC metadata too: workflows are started over gRPC, and Dapr
+  links a workflow to its caller's trace only on that path (an HTTP start begins a new trace).
 Workflow activities need nothing: when `opentelemetry` is importable, the Dapr workflow worker
 runs each activity inside the workflow's trace context already.
 
@@ -52,6 +54,17 @@ def use(traceparent: str | None) -> Iterator[None]:
         yield
     finally:
         otel_context.detach(token)
+
+
+def instrument_grpc() -> None:
+    """Add the current traceparent to every grpc.aio call (OpenTelemetry's client instrumentation,
+    the same mechanism Dapr Agents uses). Call before the workflow client opens its channel.
+    Needs `opentelemetry-instrumentation-grpc` (only the services that start workflows)."""
+    from opentelemetry.instrumentation.grpc import GrpcAioInstrumentorClient
+
+    instrumentor = GrpcAioInstrumentorClient()
+    if not instrumentor.is_instrumented_by_opentelemetry:
+        instrumentor.instrument()
 
 
 class TraceContextMiddleware:

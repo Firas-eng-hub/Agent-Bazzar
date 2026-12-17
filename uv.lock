@@ -313,6 +313,7 @@ source = { virtual = "services/buyer-agent" }
 dependencies = [
     { name = "agentbazaar-common", extra = ["agents"] },
     { name = "fastapi" },
+    { name = "opentelemetry-instrumentation-grpc" },
     { name = "pydantic-settings" },
     { name = "uvicorn" },
 ]
@@ -328,6 +329,7 @@ dev = [
 requires-dist = [
     { name = "agentbazaar-common", extras = ["agents"], editable = "libs/common" },
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "opentelemetry-instrumentation-grpc", specifier = ">=0.50b0" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]
@@ -676,6 +678,7 @@ dependencies = [
     { name = "agentbazaar-common" },
     { name = "dapr" },
     { name = "fastapi" },
+    { name = "opentelemetry-instrumentation-grpc" },
     { name = "pydantic-settings" },
     { name = "uvicorn" },
 ]
@@ -692,6 +695,7 @@ requires-dist = [
     { name = "agentbazaar-common", editable = "libs/common" },
     { name = "dapr", specifier = ">=1.19" },
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "opentelemetry-instrumentation-grpc", specifier = ">=0.50b0" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]

@@ -3,6 +3,7 @@
 from typing import Any
 
 import httpx
+from agentbazaar_common import tracing
 from agentbazaar_common.dapr import sidecar_url
 
 ACTOR_TYPE = "NegotiationSession"
@@ -19,7 +20,7 @@ class SessionActors:
     async def call(self, session_id: str, method: str, body: Any = None) -> Any:
         path = f"/v1.0/actors/{ACTOR_TYPE}/{session_id}/method/{method}"
         try:
-            resp = await self._client.put(path, json=body)
+            resp = await self._client.put(path, json=body, headers=tracing.headers())
         except httpx.HTTPError as e:
             raise ActorUnavailable(type(e).__name__) from e
         if resp.status_code >= 400:

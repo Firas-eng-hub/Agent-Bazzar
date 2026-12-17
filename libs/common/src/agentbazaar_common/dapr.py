@@ -93,18 +93,6 @@ class DaprInvoker:
         if resp.status_code >= 400:
             raise DaprInvokeError(resp.status_code, resp.text)
 
-    async def start_workflow(self, name: str, instance_id: str, data: Any) -> None:
-        """Start a workflow through the sidecar's HTTP API. Unlike the Python workflow client,
-        this request carries the caller's traceparent, so the workflow joins the caller's trace."""
-        resp = await self._client.post(
-            f"/v1.0/workflows/dapr/{name}/start",
-            params={"instanceID": instance_id},
-            json=data,
-            headers=tracing.headers(),
-        )
-        if resp.status_code >= 400:
-            raise DaprInvokeError(resp.status_code, resp.text)
-
     async def aclose(self) -> None:
         await self._client.aclose()
 

@@ -2307,3 +2307,94 @@ The SDK code (`dapr-ext-workflow` 1.19, `_durabletask/worker.py`) and a small lo
 
 This one needs new images (code in `libs/common` + 8 services), so it goes through CI. Disk is at 77 %, under the
 80 % limit.
+
+### 11.5 First implementation, deploy and measure (Claude, at the student's request)
+
+**Files (commit `5940de5`):**
+
+| File | What |
+|---|---|
+| `libs/common/src/agentbazaar_common/tracing.py` | `TraceContextMiddleware` (pure ASGI: the incoming `traceparent` → OpenTelemetry context for the request), `headers()`, `use(traceparent)` |
+| `libs/common/src/agentbazaar_common/dapr.py` | `DaprInvoker` sends `tracing.headers()` on every call (invoke, publish, get/save state, bindings) + a `start_workflow` through the sidecar's HTTP API |
+| `libs/common/pyproject.toml` | `opentelemetry-api>=1.30` (already in the lock through Dapr Agents) |
+| `services/*/app/main.py` ×8 | `app.add_middleware(TraceContextMiddleware)` |
+| `services/{buyer-agent,escrow-service}/app/adapters/workflows.py` | start the workflow with `DaprInvoker.start_workflow` (HTTP) |
+| `services/negotiation-service/app/domain/state.py`, `adapters/actor.py` | `SessionState.trace` saved at `open`; `receive_reminder` runs the turn inside `tracing.use(session.trace)` |
+| tests | `libs/common/tests/test_tracing.py` (middleware, `use`, invoker headers), `services/negotiation-service/tests/test_trace.py` (trace kept across the actor state round-trip, not in the public view, old sessions still load) |
+
+Before pushing, two safety checks on the live cluster: the sidecar has the HTTP workflow route
+(`GET /v1.0/workflows/dapr/no-such-instance-probe` → `404 ERR_INSTANCE_ID_NOT_FOUND`, a Dapr answer, not a missing
+route), and workflows are registered under `fn.__name__` (`effective_name = name or fn.__name__` in the SDK).
+`scripts/test-all.sh`: ruff ✅, 9 pytest suites ✅, mypy strict ✅, eval gate PASSED ✅, web ✅.
+
+```
+$ git push                     169e015..5940de5  main -> main          (12:54:37)
+CI run 50057634744 green       12:58:57   (4 min 20 s)
+all 11 pods on sha-5940de5     13:07:15   (12.6 min after the push; Argo CD polls git every ~3 min)
+RAM 2.4 Gi available, disk 80 %
+```
+
+**The same purchase again** (smoke: deal 1447 TND medina, escrow `COMPLETED`, wallet reset after):
+
+| | 11.3 (no forwarding) | **11.5** |
+|---|---|---|
+| spans | 1 414 | 1 439 |
+| separate traces | 645 | **345** |
+| most services in one trace | 3 | **7** |
+| biggest trace | 34 spans | **481 spans**, 84 s: a whole negotiation (gateway, buyer-agent, negotiation-service, guardrail, seller-premium, wallet, catalog) |
+| broken parent links (orphan spans) | | **0** |
+
+The four big traces of the purchase:
+
+| Trace | Spans | Services | Root |
+|---|---|---|---|
+| negotiation premium | 481 | 7 | `negotiation-service CallActor/NegotiationSession/open` |
+| negotiation medina | 352 | 7 | `negotiation-service CallActor/NegotiationSession/open` |
+| intent workflow | 61 | 5 | `buyer-agent create_orchestration‖intent_workflow` |
+| escrow saga | 44 | 5 | `escrow-service create_orchestration‖escrow_workflow` |
+
+So the middleware, the invoker and the saved session trace all work: every turn of a negotiation, every guardrail
+check, both agents' LLM workflows and the events now sit in **one trace per negotiation**. But a purchase is still
+four traces, not one. Looking at the roots and parents of the joining spans shows the two remaining breaks:
+
+```
+span                                          trace      parent
+buyer-agent  /v1.0/workflows/dapr/intent_workflow/start   e31b231b   e179a7cd   ← our HTTP start carries the trace ✅
+escrow-svc   /v1.0/workflows/dapr/escrow_workflow/start   0635870e   eb34f158   ← (inside the intent trace) ✅
+buyer-agent  create_orchestration||intent_workflow       0635870e   (none)     ← but Dapr starts the workflow in a NEW trace ❌
+escrow-svc   create_orchestration||escrow_workflow       c6eb0aa3   (none)     ❌
+buyer-agent  create_orchestration||dapr.agents.buyer.workflow   b5d620b9   100cea19   ← Dapr Agents' gRPC start: joined ✅
+buyer-agent  CallLocal/negotiation-service/sessions       0635870e   …          ← intent → negotiation-service ✅
+negotiation  CallActor/NegotiationSession/open           b5d620b9   (none)     ← negotiation-service → actor: NEW trace ❌
+```
+
+1. **Workflow start over HTTP.** The start request itself carries the trace, but Dapr 1.19 begins the orchestration
+   (`create_orchestration`) in a new trace. The LLM agent workflows, started by Dapr Agents over **gRPC**, do join
+   their caller. Dapr Agents switches on OpenTelemetry's gRPC instrumentation, which puts `traceparent` into the gRPC
+   metadata. So Dapr links a workflow to its caller only on the gRPC path.
+2. **Actor call.** `negotiation-service` calls its actor through its own small httpx client (`actors_api.py`),
+   which was not given the trace headers.
+
+### 11.6 Second iteration (files changed by Claude)
+
+| File | Change |
+|---|---|
+| `services/{buyer-agent,escrow-service}/app/adapters/workflows.py` | back to the Dapr gRPC workflow client (`schedule_new_workflow`); `DaprInvoker.start_workflow` removed again |
+| `libs/common/src/agentbazaar_common/tracing.py` | `instrument_grpc()`: OpenTelemetry's `GrpcAioInstrumentorClient`, the same mechanism Dapr Agents uses, so every grpc.aio call carries the current `traceparent` |
+| `services/{buyer-agent,escrow-service}/app/main.py` | `instrument_grpc()` before the workflow client opens its channel |
+| `services/{buyer-agent,escrow-service}/pyproject.toml`, `uv.lock` | `opentelemetry-instrumentation-grpc>=0.50b0` (already in the lock through Dapr Agents) |
+| `services/negotiation-service/app/adapters/actors_api.py` | the actor call sends `tracing.headers()` |
+| `services/escrow-service/tests/test_trace_grpc.py` | a real grpc.aio server records the metadata: no `traceparent` outside a trace, exactly the caller's inside |
+
+Before writing it, a local experiment checked that the instrumentation works **without an OpenTelemetry SDK**
+(no exporter, nothing extra in memory):
+```
+outside: None
+inside : 00-5b8efff798038103d269b633813fc60c-eee19b7ec3c1b174-01
+same as caller: True
+```
+`scripts/test-all.sh`: ruff ✅, 9 pytest suites ✅ (escrow 13 incl. the gRPC test), mypy strict ✅, eval gate PASSED ✅, web ✅.
+
+Disk before this deploy: **80 %** (the 11.5 rollout added the `sha-5940de5` layers). Removing Claude's own Docker
+copy of the Jaeger test image did not change the figure. The old k3s images need `sudo k3s crictl rmi --prune` before
+the next image rollout.

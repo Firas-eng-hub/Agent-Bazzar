@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from agentbazaar_common.dapr import DaprInvoker
-from agentbazaar_common.tracing import TraceContextMiddleware
+from agentbazaar_common.tracing import TraceContextMiddleware, instrument_grpc
 from fastapi import FastAPI
 
 from app.adapters.clients import EscrowBackends
@@ -30,6 +30,7 @@ def create_app(settings: Settings | None = None, workflows: Workflows | None = N
             runtime = wf.WorkflowRuntime()
             register(runtime, cfg)
             runtime.start()  # type: ignore[no-untyped-call]
+            instrument_grpc()  # the saga joins the caller's trace (step 11.4)
             app.state.workflows = DaprWorkflows()
         else:
             app.state.workflows = workflows
