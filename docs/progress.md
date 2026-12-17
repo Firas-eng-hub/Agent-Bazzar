@@ -2398,3 +2398,93 @@ same as caller: True
 Disk before this deploy: **80 %** (the 11.5 rollout added the `sha-5940de5` layers). Removing Claude's own Docker
 copy of the Jaeger test image did not change the figure. The old k3s images need `sudo k3s crictl rmi --prune` before
 the next image rollout.
+
+### 11.7 Deploy the second iteration and measure again (Claude, at the student's request) ✅
+
+Disk after the student's `sudo k3s crictl rmi --prune`: **76 %**.
+```
+$ git push                      0f74d59..1933847  main -> main          (13:18:34)
+CI run 50062124015 green        13:23:24   (4 min 50 s)
+all 11 pods on sha-1933847      13:27:54   (9.3 min after the push)
+RAM 2.4 Gi available, disk 80 %
+```
+
+**First purchase (default smoke mandate: max 1500 TND, ≥ 16 GB RAM): `NO_DEAL`, and that is correct.** Only one
+negotiation opened (premium). This is not a regression. The catalog shows why:
+```
+$ curl -s "http://localhost/api/listings?category=laptops"
+medina  md-ideapad5  1100.000 stock=4      ← 8 GB RAM: excluded by the ≥ 16 GB constraint
+premium pr-xps13     1750.000 stock=1
+premium pr-mba-m1    1890.000 stock=2      ← above 1500 × 1.25 reach
+```
+The ThinkPad T14 (techzone) and EliteBook 840 (medina) are **sold out**: the demo purchases of M4 and of this
+session bought them, and the catalog hides listings with no stock. Premium does not go below its floor, so the
+buyer rejected it. ⚠️ **To do before the M6 demo:** reset the demo stock, the same way `wallet-reset.sh` resets the
+wallets. Even this failed purchase came back as **one trace**: 456 spans, 7 services, root
+`gateway /v1.0/publish/pubsub/intent.created`.
+
+**Second purchase (`scripts/smoke.sh 1500 8`, so medina's IdeaPad 5 qualifies):**
+```
+--- neg-6db85c176287-medina: Lenovo IdeaPad 5 (list 1100.000)   => AGREED 1003
+--- neg-6db85c176287-premium: Dell XPS 13 (refurbished)         => FAILED  rejected by buyer
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"},"escrowId":"esc-7b8232a6…"}
+escrow: {"status":"COMPLETED","done":["VERIFY","LOCK","RESERVE","SHIP","RELEASE"]}
+$ scripts/wallet-reset.sh        u42: 3997.000 TND + 1003.000 -> 5000.000 TND
+```
+
+**One purchase = one trace** (Jaeger trace `527545f8c117720a60c2750eec27f14e`):
+
+| | 11.3 (no forwarding) | 11.5 (1st iteration) | **11.7 (2nd iteration)** |
+|---|---|---|---|
+| traces for the purchase's main flow | hundreds | 4 (2 negotiations, intent, escrow) | **1** |
+| services in the biggest trace | 3 | 7 | **9** |
+| spans in the biggest trace | 34 | 481 | **811**, 116 s |
+| root | | `CallActor/…/open` | `gateway /v1.0/publish/pubsub/intent.created` |
+| escrow saga + SMTP receipt in it | | ❌ | ✅ |
+| orphan spans (broken parent links) | | 0 | **0** |
+
+Spans per service in that one trace: buyer-agent 357, seller-premium 144, negotiation-service 110, seller-medina 97,
+escrow-service 39, gateway 33, guardrail-service 22, catalog-service 6, wallet-service 3. The traces left outside it
+are separate requests by design: the smoke script polling `GET /intents`, `GET /escrows`, the mandate approval.
+
+The purchase, read from the trace:
+
+| Phase | From → to (s after `intent.created`) |
+|---|---|
+| find offers (catalog listings, agents, shops) | 0.3 → 2.9 |
+| two negotiations in parallel (turns, guardrail checks, LLM text) | 5.6 → 98.1 |
+| escrow saga (verify, lock, reserve, ship, release, receipt email) | 103.4 → 115.7 |
+
+**What the joined trace showed that no log did.** Errors inside the purchase trace:
+
+| Error | Count | Reading |
+|---|---|---|
+| `ConverseAlpha2` → Groq `429: Rate limit` | 4 | free-tier limit (known, handoff) |
+| `ConverseAlpha2` → `circuit breaker is open` | 5 | step 10's LLM breaker failing fast; agents used template text |
+| buyer-agent → `POST /escrows` → `500` / `context canceled` | 1 | see below |
+
+The escrow start, span by span:
+```
+t=98.4s   buyer-agent    CallLocal/escrow-service/escrows        5008 ms  ERROR (context canceled)
+t=102.8s  escrow-service CallLocal/escrow-service/escrows         617 ms  ← the request reached escrow 4.4 s late
+t=103.4s  escrow-service StartInstance → create_orchestration‖escrow_workflow   (saga started anyway)
+t=104.9s  buyer-agent    activity‖intent_start_escrow (retry)     362 ms
+t=105.1s  escrow-service GetInstance → exists → same escrow returned (idempotent)
+```
+The first call to escrow-service after the rollout needed 4.4 s to arrive, and the buyer's 5 s client timeout gave
+up just as escrow was starting the saga. The workflow's activity retry and the idempotent escrow start (keyed by the
+deal, `exists()` before `start`) turned that into one escrow, not zero and not two. That is the
+"every escrow step is idempotent" rule doing its job. The 4.4 s delay on a first call after a restart is left for
+step 12's metrics to explain, like the 2.3 s `/shops` calls of step 10.6.
+
+**Step 11 results**
+
+| Check | Result |
+|---|---|
+| Jaeger v2 in the cluster, UI at `/jaeger`, 10 Dapr apps reporting | ✅ ≈ 12 MiB RAM, no OTel Collector needed |
+| one purchase = one trace (ARCHITECTURE §9.5) | ✅ 811 spans, 9 services, gateway → negotiations → LLM → escrow → SMTP, 0 orphans |
+| how | sidecar spans (Dapr) + our code forwards `traceparent`: ASGI middleware, `DaprInvoker`, actor client, actor reminders (`SessionState.trace`), workflow starts over gRPC with OTel's grpc.aio instrumentation; OpenTelemetry **API only**, no SDK, no exporter |
+| Dapr limit found | a workflow started over the **HTTP** API begins a new trace; over **gRPC** with `traceparent` metadata it joins (1st vs 2nd iteration) |
+| traces explain behaviour | ✅ LLM 429s and the LLM breaker opening; a timed-out escrow start recovered by retry + idempotency |
+| RAM | 2.4–2.5 Gi available throughout (Jaeger ≈ 12 MiB; no SDK in the services) |
+| open items | demo stock to reset before M6; first-call latency after restart (4.4 s) and the 2.3 s `/shops` calls → step 12 metrics |
