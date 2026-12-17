@@ -7,7 +7,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -39,7 +39,7 @@
     {
       "type": "stat",
       "title": "Escrows completed",
-      "description": "Escrow sagas that ended COMPLETED or compensated cleanly in the selected time range (Dapr workflow metric).",
+      "description": "Escrow sagas that ended COMPLETED or compensated cleanly in the selected time range (Dapr workflow metric). Counted since the sidecars started (a new counter starts at 1, which increase() cannot see).",
       "id": 2,
       "datasource": {
         "type": "prometheus",
@@ -83,7 +83,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(dapr_runtime_workflow_execution_count{workflow_name=\"escrow_workflow\",status=\"success\"}[$__range]))",
+          "expr": "sum (max_over_time(dapr_runtime_workflow_execution_count{workflow_name=\"escrow_workflow\",status=\"success\"}[$__range]))",
           "legendFormat": "completed",
           "refId": "A",
           "instant": true
@@ -93,7 +93,7 @@
     {
       "type": "stat",
       "title": "Escrows failed",
-      "description": "",
+      "description": " Counted since the sidecars started (a new counter starts at 1, which increase() cannot see).",
       "id": 3,
       "datasource": {
         "type": "prometheus",
@@ -141,7 +141,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(dapr_runtime_workflow_execution_count{workflow_name=\"escrow_workflow\",status!=\"success\"}[$__range])) or vector(0)",
+          "expr": "sum (max_over_time(dapr_runtime_workflow_execution_count{workflow_name=\"escrow_workflow\",status!=\"success\"}[$__range])) or vector(0)",
           "legendFormat": "failed",
           "refId": "A",
           "instant": true
@@ -151,7 +151,7 @@
     {
       "type": "stat",
       "title": "Intents finished",
-      "description": "Buyer intent workflows (one per approved mandate) by end status.",
+      "description": "Buyer intent workflows (one per approved mandate) by end status. Counted since the sidecars started (a new counter starts at 1, which increase() cannot see).",
       "id": 4,
       "datasource": {
         "type": "prometheus",
@@ -195,7 +195,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (status) (increase(dapr_runtime_workflow_execution_count{workflow_name=\"intent_workflow\"}[$__range]))",
+          "expr": "sum by (status) (max_over_time(dapr_runtime_workflow_execution_count{workflow_name=\"intent_workflow\"}[$__range]))",
           "legendFormat": "{{status}}",
           "refId": "A",
           "instant": true
@@ -205,7 +205,7 @@
     {
       "type": "stat",
       "title": "Negotiation turns",
-      "description": "Each turn of a negotiation is one actor reminder firing.",
+      "description": "Each turn of a negotiation is one actor reminder firing. Counted since the sidecars started (a new counter starts at 1, which increase() cannot see).",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -249,7 +249,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(dapr_runtime_actor_reminders_fired_total{actor_type=\"NegotiationSession\",success=\"true\"}[$__range]))",
+          "expr": "sum(max_over_time(dapr_runtime_actor_reminders_fired_total{actor_type=\"NegotiationSession\",success=\"true\"}[$__range]))",
           "legendFormat": "turns",
           "refId": "A",
           "instant": true
@@ -632,8 +632,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Resiliency policy activations per second",
-      "description": "Retries, timeouts and breaker decisions applied by the sidecars.",
+      "title": "Resiliency activations (a policy actually fired)",
+      "description": "Real retries, timeouts and breaker trips (dapr_resiliency_activations_total). dapr_resiliency_count is not used: it counts every call that merely passes through a policy.",
       "id": 16,
       "datasource": {
         "type": "prometheus",
@@ -670,8 +670,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (app_id, policy, target) (rate(dapr_resiliency_count[1m]))",
-          "legendFormat": "{{app_id}} {{policy}} {{target}}",
+          "expr": "sum by (app_id, policy, target) (increase(dapr_resiliency_activations_total[5m]))",
+          "legendFormat": "{{app_id}} {{policy}} → {{target}}",
           "refId": "A"
         }
       ]
