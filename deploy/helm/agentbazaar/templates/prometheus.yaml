@@ -1,3 +1,29 @@
+{{- /* The Prometheus config text, shared by the ConfigMap and the pod's checksum annotation */}}
+{{- define "ab.prometheusConfig" }}
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+scrape_configs:
+  - job_name: dapr-sidecars
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces: {names: [{{ .Release.Namespace }}]}
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: dapr-metrics          # daprd's metrics port (9090), one target per sidecar
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        target_label: app
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        action: keep
+        regex: >-
+          dapr_(runtime_service_invocation_(req_sent_total|req_recv_total|res_recv_total|res_recv_latency_ms_.*)|resiliency_.*|runtime_workflow_(execution|activity_execution)_.*|component_conversation_.*|component_state_(count|latencies_.*)|component_pubsub_(egress|ingress)_count|component_output_binding_count|runtime_actor_reminders_fired_total|runtime_actor_pending_actor_calls|http_server_request_count)
+  - job_name: prometheus
+    static_configs: [{targets: ["localhost:9090"]}]
+{{- end }}
 # Prometheus (M5 step 12): scrapes the metrics port of every Dapr sidecar in this namespace.
 # Only the metric families the dashboards use are kept: one sidecar exposes ~500 KB per scrape,
 # keeping everything would cost most of the RAM budget for nothing.
@@ -32,29 +58,7 @@ metadata:
   labels: {{- include "ab.labels" . | nindent 4 }}
 data:
   prometheus.yml: |
-    global:
-      scrape_interval: 15s
-      evaluation_interval: 15s
-    scrape_configs:
-      - job_name: dapr-sidecars
-        kubernetes_sd_configs:
-          - role: pod
-            namespaces: {names: [{{ .Release.Namespace }}]}
-        relabel_configs:
-          - source_labels: [__meta_kubernetes_pod_container_port_name]
-            regex: dapr-metrics          # daprd's metrics port (9090), one target per sidecar
-            action: keep
-          - source_labels: [__meta_kubernetes_pod_label_app]
-            target_label: app
-          - source_labels: [__meta_kubernetes_pod_name]
-            target_label: pod
-        metric_relabel_configs:
-          - source_labels: [__name__]
-            action: keep
-            regex: >-
-              dapr_(runtime_service_invocation_(req_sent_total|req_recv_total|res_recv_total|res_recv_latency_ms_.*)|resiliency_.*|runtime_workflow_(execution|activity_execution)_.*|component_conversation_.*|component_state_(count|latencies_.*)|component_pubsub_(egress|ingress)_count|component_output_binding_count|runtime_actor_reminders_fired_total|runtime_actor_pending_actor_calls|http_server_request_count)
-      - job_name: prometheus
-        static_configs: [{targets: ["localhost:9090"]}]
+    {{- include "ab.prometheusConfig" . | nindent 4 }}
 ---
 apiVersion: v1
 kind: Service
@@ -78,7 +82,8 @@ spec:
     metadata:
       labels: {app: prometheus}
       annotations:
-        checksum/config: {{ .Files.Get "templates/prometheus.yaml" | sha256sum | trunc 16 }}
+        # hash of the rendered config (step 13.2 fix: .Files.Get cannot read templates/, it hashed "" and never changed)
+        checksum/config: {{ include "ab.prometheusConfig" . | sha256sum | trunc 16 }}
     spec:
       serviceAccountName: prometheus
       securityContext: {runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534}
