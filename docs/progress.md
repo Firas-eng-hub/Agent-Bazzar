@@ -2014,3 +2014,83 @@ They are pushed as **two commits** on purpose, so each one is shown on its own:
 |---|---|---|
 | A | `ci.yml` + this log | CI runs (the workflow file itself changed), one last full rollout |
 | B | `resiliency.yaml` only | **no CI run**; Argo CD syncs the Resiliency; sidecars hot-reload it; **no pod restarts** (pod ages unchanged) |
+
+### 10.5 Run (commands run by Claude at the student's request)
+
+**Commit A** (`fb1d0ac`, `ci.yml` + log) went as expected: CI run 50050086605 green in 3 min 49 s, bot commit
+`c99d93e deploy: images sha-fb1d0ac [skip ci]`, all 11 pods replaced (agents last, ~3 min image pull).
+
+**Commit B** (`6003f2b`, `resiliency.yaml` only). The student's first push was rejected: `git pull --rebase`
+had refused to run while the file was still unstaged, so the local branch lacked the bot's tag commit
+(`! [rejected] main -> main (fetch first)`). Once the working tree was clean, Claude ran:
+```
+$ git pull --rebase && git push
+Successfully rebased and updated refs/heads/main.
+   c99d93e..7b9ff5e  main -> main                          (pushed 12:21:58)
+
+$ gh run list --limit 3                                    → no run for 7b9ff5e (latest is still 50050086605)
+$ kubectl get application agentbazaar -n argocd
+Synced Healthy 7b9ff5e…   finishedAt 12:22:28              (≈ 30 s after the push)
+$ kubectl get resiliency agentbazaar -o jsonpath='{.spec.policies.circuitBreakers.backend}'
+{"maxRequests":1,"timeout":"10s","trip":"consecutiveFailures > 5"}
+$ kubectl get pods (start time, restarts) before and after  → identical: 11 pods started 12:17:19–12:17:38, 0 restarts
+```
+
+So far as planned: **no CI, no new image, no restart**, the cluster holds the new policy. But the sidecar logs show
+it was never applied:
+
+```
+$ kubectl logs deploy/{gateway,escrow-service,buyer-agent} -c daprd | grep -i reload
+12:22:23.07  Received Resiliency UPDATED event: agentbazaar - triggering SIGHUP reload
+12:22:23.07  level=error msg="Failed to send SIGHUP signal: permission denied"
+```
+
+Dapr's hot reload works by **daprd sending SIGHUP to itself**. That is the same system call AppArmor denies in our
+pods (10.1: uvicorn re-raising SIGTERM; step 5: Postgres). This time the denial has a real effect, not just a cosmetic
+one. The outage test from 10.4c, run again, proves it:
+
+```
+  t (s)  HTTP  time (s)
+   0.1   502   5.21      ← retries, then fail
+   9.0   502   0.02      ← breaker open
+  37.1   502   0.02      ← last error
+  37.8   200   2.30      ← half-open test call OK
+12:22:58.6  catalog pod deleted
+12:22:59.7  Retrying in 459ms…      12:23:03.0  Retrying in 285ms…
+12:23:04.1  Circuit breaker "catalog-service:shops" changed state from closed to open
+12:23:21    new catalog pod Ready                               (outage 22.6 s)
+12:23:34.6  … from open to half-open                            ← 30.5 s after opening: still the OLD 30 s
+12:23:36.8  … from half-open to closed
+```
+
+**Results**
+
+| Check | Result |
+|---|---|
+| chart-only commit skips CI | ✅ no run for `7b9ff5e` |
+| Argo CD applies it from git | ✅ Synced `7b9ff5e` ~30 s after the push |
+| no pod restarted | ✅ same start times, 0 restarts |
+| the cluster holds the new policy | ✅ `timeout: 10s` |
+| sidecars use the new policy | ❌ `Failed to send SIGHUP signal: permission denied`; breaker still open 30.5 s |
+
+What this shows: "applied" and "in effect" are not the same thing. Argo CD reported success because the
+resource in the cluster matched git, but the running sidecars kept the old policy. Only the log and a
+measurement showed the difference. The fix follows.
+
+### 10.6 Fix: a policy change restarts the Dapr pods (file changed by Claude)
+
+**What step 10.6 is about.** Hot reload is blocked by the host's AppArmor rule, and we already chose not to turn
+AppArmor off. So daprd will only read a new Resiliency at startup. The chart can make that automatic, with the same
+trick it already uses for each service's values: a **checksum annotation** on the pod template. When
+`resiliency.yaml` changes, its hash changes, the pod template changes, and Kubernetes rolls the Dapr pods with
+`maxSurge: 0`, one per deployment. The images are the same, so there is still no CI run and no new disk use, only a
+restart of about 1 minute.
+
+| File | Change |
+|---|---|
+| `deploy/helm/agentbazaar/templates/services.yaml` | Dapr pods get `checksum/resiliency: <sha256 of templates/resiliency.yaml, 16 chars>` |
+
+```
+$ helm lint deploy/helm/agentbazaar          → 1 chart(s) linted, 0 chart(s) failed
+$ helm template … | grep -c checksum/resiliency  → 10   (the 10 Dapr deployments; web has no sidecar)
+```
