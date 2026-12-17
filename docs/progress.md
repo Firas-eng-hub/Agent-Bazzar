@@ -2784,3 +2784,105 @@ $ kubectl apply --dry-run=server (rendered chart) → scaledobject.keda.sh/selle
 ```
 Note: the Prometheus config change restarts Prometheus, and its TSDB is an `emptyDir`: the metrics history starts
 again (accepted, ADR 0005).
+
+Deploy (Claude): commit 60ad26f. Two surprises before the load test could run:
+
+1. **CI ran** although the change was "chart only": `scripts/load.sh` is not under `docs/**` or `deploy/**`, so CI
+   built the 9 images again and committed `deploy: images sha-60ad26f [skip ci]` (0be0875). Every pod restarted on
+   identical code. Lesson: a new file outside the ignored paths triggers the full pipeline.
+2. **Prometheus did not pick up the new keep-list.** Its checksum annotation was
+   `{{ .Files.Get "templates/prometheus.yaml" | sha256sum }}`, but Helm's `.Files` cannot read files under
+   `templates/`: it returned "" and the rendered checksum was `e3b0c44298fc1c14`, the start of **SHA-256 of the
+   empty string**, the same for every config. Since step 12, no Prometheus config change had ever restarted it.
+   Fix (commit 484db93): the config text moved into a named template `ab.prometheusConfig`, used by both the
+   ConfigMap and the checksum (now `5261827bd7ca4d9a`). Prometheus restarted with `req_recv_total`.
+
+```
+$ kubectl get scaledobject -n agentbazaar
+NAME              SCALETARGETNAME   MIN   MAX   READY   ACTIVE   TRIGGERS
+seller-medina     seller-medina     1     3     True    False    prometheus
+seller-premium    seller-premium    1     3     True    False    prometheus
+seller-techzone   seller-techzone   1     3     True    False    prometheus
+$ kubectl get hpa -n agentbazaar        (created and driven by KEDA)
+NAME                     REFERENCE                  TARGETS        MINPODS   MAXPODS   REPLICAS
+keda-hpa-seller-medina   Deployment/seller-medina   0/150m (avg)   1         3         1
+```
+
+### 13.3 Load test: six buyers at once (Claude)
+
+**Scenario (for the report).** Six purchase intents are approved within a few seconds, each with a budget of
+**900 TND** for a laptop with ≥ 8 GB RAM. With the buyer's reach (it looks at listings up to 1.25 × budget), the only
+matching listing is medina's Lenovo IdeaPad 5 (list 1100 TND); Premium's laptops (≥ 1750) are out of reach and
+TechZone has no stock. So **six negotiations hit the same shop, medina**, at the same time, and the other two shops
+receive nothing. The budget is below what medina accepts, so the negotiations end without a deal: the test spends no
+stock and no money, but every turn is real (buyer agent → negotiation actor → guardrail → seller agent → LLM).
+
+A first try with 850 TND opened **no sessions** (`"no shop has a matching listing"`: 1100 > 850 × 1.25), so nothing
+scaled; the budget was raised to 900.
+
+```
+$ GATEWAY_URL=http://localhost/api scripts/load.sh 6 900 8
+15:43:42 6 intents approved (max 900 TND, >= 8 GB): int-a6bc3a92c028 int-7fe70e15f516 int-f6de9554f787 …
+15:46:29 6/6 intents finished after 167 s
+  int-a6bc3a92c028 {"status":"NO_DEAL","sessions":1,"reason":"no seller agreed within the mandate"}   (× 6)
+```
+
+Timeline, sampled every ~13 s (`kubectl get hpa` + ready pods; times UTC):
+
+| Time | t | medina turns/s (KEDA metric) | medina desired | medina ready/wanted | premium, techzone |
+|---|---|---|---|---|---|
+| 15:43:41 | +0 s | 0 | 1 | 1/1 | 1/1 |
+| 15:44:39 | +62 s | 0.128 | 1 | 1/1 | 1/1 |
+| 15:45:24 | +106 s | **0.267** (> 0.15) | 1 → **2** | 1/2 (new pod starting) | 1/1 |
+| 15:45:57 | +140 s | 0.134 | 2 | **2/2** | 1/1 |
+| 15:46:30 | +169 s | load finished | 2 | 2/2 | 1/1 |
+| 15:47:19 | +222 s | 0 | 2 (waits 120 s) | 2/2 | 1/1 |
+| 15:48:37 | +300 s | 0 | **1** | **1/1** | 1/1 |
+
+The autoscaler's own record (`kubectl describe hpa keda-hpa-seller-medina`):
+```
+Normal   SuccessfulRescale  New size: 2; reason: external metric s0-prometheus(…seller-medina…) above target
+Normal   SuccessfulRescale  New size: 1; reason: All metrics below target
+deployment/seller-medina   Scaled up replica set seller-medina-7bb8d6876b from 1 to 2
+deployment/seller-medina   Scaled down replica set seller-medina-7bb8d6876b from 2 to 1
+```
+and, earlier, during the Prometheus restart of the checksum fix:
+```
+Warning  FailedGetExternalMetric  (x4 over 18m)  unable to fetch metrics from external metrics API: … s0-prometheus encountered error
+```
+This shows the limit written in ADR 0006: while Prometheus is down KEDA cannot read the metric, and the HPA keeps the
+current number of pods (no scaling, but no crash or scale-to-0 either).
+
+**Evidence (screenshots):**
+- [step13-turns-per-seller.png](evidence/m5/step13-turns-per-seller.png): Grafana, *Negotiation turns per second, per
+  seller (KEDA input)*: medina rises from 0 to 0.27 turns/s at 16:45 local time and falls back to 0 at 16:47; no other
+  seller appears.
+- [step13-seller-pods.png](evidence/m5/step13-seller-pods.png): Grafana, *Seller pods*: medina 1 → 2 at 16:46 and
+  back to 1 at 16:49; premium and techzone stay at 1.
+
+Reading the result:
+- **Scale-up took ~2 min from the first approval**: ~60 s before the first seller turn (find offers, open the session,
+  the buyer's first LLM move), then the 1-minute `rate()` window and the 15 s KEDA poll, then **~33 s for the new pod**
+  to start (Python + Dapr sidecar). Fine for minutes-long negotiations, too slow for a sudden spike of seconds.
+- **2 pods, not 3:** six simultaneous negotiations produced at most 0.27 turns/s, because each turn waits for the LLM
+  (Groq free tier, with 429s). The turn rate, and so the scaling, is capped by the LLM quota, as expected in ADR 0006.
+- **Scale-down was deliberate and slow:** the metric reached 0 at 15:47:19, the pod was removed at 15:48:37, after
+  the 120 s stabilization window, so a pause between two turns does not remove a pod that is needed a second later.
+- **Per shop:** only the shop under load scaled; premium and techzone stayed at one pod each.
+- No deals, no stock used, wallets untouched (budget below medina's price).
+
+**Results of step 13**
+
+| Check | Result |
+|---|---|
+| KEDA installed by GitOps only | Argo CD Application, Synced Healthy 239 s after the push, no manual command |
+| Planned trigger (stream lag) checked against the code | could not work (lag always 0); replaced by turns/s from Prometheus (ADR 0006, accepted) |
+| Scale-up under load | medina 1 → 2 pods when turns/s reached 0.267 (target 0.15 per pod) |
+| Scale-down after load | 2 → 1 pods, 78 s after the metric reached 0 (120 s window from the last high sample) |
+| Isolation per shop | premium and techzone unchanged at 1 |
+| Prometheus outage | HPA keeps the current size (FailedGetExternalMetric), no crash |
+| Bug found on the way | Prometheus checksum hashed "" since step 12: config changes never applied; fixed |
+
+**What it proves:** the platform scales a single agent on a *business* signal (negotiation turns), not on CPU, and
+only the shop that is busy grows. It also shows the limit of scaling AI agents on a rate-limited LLM: more pods do
+not create more LLM quota, so the scaling stops at what the provider allows.

@@ -10,4 +10,4 @@ Never edit an accepted ADR's decision; write a new one that supersedes it.
 | 0003 | [Keep 3 fixed shops (real sellers rejected)](0003-fixed-shops.md) | accepted |
 | 0004 | [Run CI on GitHub-hosted runners, not a self-hosted runner on the VM](0004-ci-github-hosted-runners.md) | accepted |
 | 0005 | [Observability as built: Jaeger without a Collector, Prometheus + Grafana in the app chart](0005-observability-in-app-chart.md) | accepted |
-| 0006 | [KEDA scales the seller agents on the rate of negotiation turns, not on stream lag](0006-keda-sellers-on-turn-rate.md) | proposed |
+| 0006 | [KEDA scales the seller agents on the rate of negotiation turns, not on stream lag](0006-keda-sellers-on-turn-rate.md) | accepted |

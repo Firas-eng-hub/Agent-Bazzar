@@ -1,6 +1,6 @@
 # ADR 0006: KEDA scales the seller agents on the rate of negotiation turns (Prometheus), not on stream lag
 
-- **Status:** proposed (accepted once the step 13 load test shows the scale-up and scale-down)
+- **Status:** accepted (2026-12-17, after the step 13.3 load test: medina 1 → 2 → 1 pods, other shops unchanged)
 - **Date:** 2026-12-17
 - **Changes:** ARCHITECTURE §9.6 ("KEDA scales seller-agents on Redis Stream lag"), §9.4 (an Ansible `keda` role)
 
