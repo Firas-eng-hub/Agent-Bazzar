@@ -19,6 +19,12 @@ spec:
               service:
                 name: jaeger
                 port: {number: 16686}
+          - path: /grafana             # M5 step 12: dashboards
+            pathType: Prefix
+            backend:
+              service:
+                name: grafana
+                port: {number: 3000}
           - path: /
             pathType: Prefix
             backend:

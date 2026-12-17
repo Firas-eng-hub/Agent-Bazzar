@@ -2447,6 +2447,15 @@ Spans per service in that one trace: buyer-agent 357, seller-premium 144, negoti
 escrow-service 39, gateway 33, guardrail-service 22, catalog-service 6, wallet-service 3. The traces left outside it
 are separate requests by design: the smoke script polling `GET /intents`, `GET /escrows`, the mandate approval.
 
+Evidence (screenshots):
+- [`docs/evidence/m5/step11-purchase-trace.png`](evidence/m5/step11-purchase-trace.png): the purchase trace
+  `527545f8` in Jaeger. Header **Services 9 · Depth 16 · Total Spans 811 · Duration 1.9m**; the tree starts at
+  `gateway /v1.0/publish/pubsub/intent.created` → buyer-agent `pubsub/intent.created` → `StartInstance` →
+  `create_orchestration‖intent_workflow` → activities → catalog → negotiation actor …
+- [`docs/evidence/m5/step11-jaeger-search.png`](evidence/m5/step11-jaeger-search.png): Jaeger search page
+  (student's screenshot): 11 services reporting. Most single traces in a quiet minute are 1-span calls of the
+  workflow workers to their sidecar (`/TaskHubSidecarService/…`): background noise, not purchases.
+
 The purchase, read from the trace:
 
 | Phase | From → to (s after `intent.created`) |
@@ -2488,3 +2497,76 @@ step 12's metrics to explain, like the 2.3 s `/shops` calls of step 10.6.
 | traces explain behaviour | ✅ LLM 429s and the LLM breaker opening; a timed-out escrow start recovered by retry + idempotency |
 | RAM | 2.4–2.5 Gi available throughout (Jaeger ≈ 12 MiB; no SDK in the services) |
 | open items | demo stock to reset before M6; first-call latency after restart (4.4 s) and the 2.3 s `/shops` calls → step 12 metrics |
+
+## Step 12 — Metrics and dashboards (Prometheus + Grafana)
+
+**What step 12 is about.** Step 11 made a single purchase visible, end to end, in one trace. A trace answers "what
+happened to *this* purchase?". It cannot answer "how is the system doing *overall*?": how many escrows completed
+in the last hour, how often the LLM fails, whether a circuit breaker is open right now, whether calls are getting
+slower. Those are questions about **numbers over time**, and that is what metrics are for. Every Dapr sidecar already
+counts and times everything it does, on a metrics port nobody reads yet. Step 12 adds **Prometheus** to collect
+those numbers every 15 s and **Grafana** to show them on one dashboard (ARCHITECTURE §9.5). Steps 10 and 11 also
+left open questions for metrics to answer: the 2.3 s `/shops` calls and the 4.4 s first call after a restart. The
+dashboard is also part of the M6 demo (§13: "Grafana: the cost of the deal…").
+
+### 12.0 What the sidecars already measure (Claude)
+
+```
+$ kubectl exec deploy/escrow-service -c app -- python -c "…GET http://127.0.0.1:9090/metrics…"
+512063 bytes, 98 metric families        (one sidecar, one scrape)
+dapr_runtime_workflow_execution_count{app_id="escrow-service",status="success",workflow_name="escrow_workflow"} 1
+dapr_runtime_workflow_activity_execution_count{activity_name="escrow_lock",…,status="success"} 1
+dapr_runtime_service_invocation_res_recv_total{app_id="gateway",src_app_id="buyer-agent",status="200"} 96
+dapr_resiliency_cb_state{app_id="gateway",policy="circuitbreaker",status="closed",target="app_catalog-service"} 1
+dapr_component_conversation_count{app_id="buyer-agent",component="llm",success="false"} 10      ← LLM calls
+dapr_component_conversation_count{app_id="buyer-agent",component="llm",success="true"} 16
+dapr_runtime_actor_reminders_fired_total{actor_type="NegotiationSession",success="true"} 35     ← negotiation turns
+dapr_http_server_latency_count{app_id="gateway",path="/v1.0/invoke/buyer-agent/method/intents/int-6db85c176287",…}
+```
+
+So most of the dashboard needs **no code at all**: escrow and intent outcomes (workflow metrics), negotiation turns
+(actor reminders), LLM calls and failures (Conversation API), breaker states (resiliency). Two problems to solve first:
+
+| Problem | Decision |
+|---|---|
+| ~500 KB per sidecar per scrape × 10 sidecars every 15 s: most of it gRPC and HTTP histograms nobody looks at | Prometheus keeps only the metric families the dashboard uses (`metric_relabel_configs`, `action: keep`) |
+| `dapr_http_server_*` has a **`path` label with intent and session ids**: every purchase creates new time series that never go away (unbounded cardinality, a classic way to run Prometheus out of memory) | Dapr `Configuration.spec.metrics.http.increasedCardinality: false`: no path label |
+| LLM **tokens and cost** are not measured anywhere (no `agent.llm_usage` event exists yet) | later sub-step, needs code in the agents |
+
+Lean choices for the RAM budget: **Prometheus v3.17.0** alone (no Alertmanager, no node-exporter, no operator), TSDB
+on an `emptyDir` with 24 h / 400 MB retention; **Grafana 13.3.3** with SQLite on an `emptyDir`. Both are
+stateless on purpose: the dashboards and data sources are **files in git** (Grafana provisioning), so a restart
+rebuilds everything, and Argo CD keeps it identical to git like the rest of the chart.
+
+### 12.1 Files (written by Claude)
+
+| File | What |
+|---|---|
+| `deploy/helm/agentbazaar/templates/prometheus.yaml` | ServiceAccount + **Role** (pods get/list/watch in this namespace only) + RoleBinding; ConfigMap: Kubernetes pod discovery, keep only the port named `dapr-metrics` (one target per sidecar), labels `app`/`pod`, keep-list of metric families; Deployment (non-root 65534, `Recreate`, readiness `/-/ready`, 128Mi request / 512Mi limit), Service |
+| `deploy/helm/agentbazaar/templates/grafana.yaml` | provisioning ConfigMap (data sources **Prometheus** + **Jaeger**, dashboard provider `allowUiUpdates: false`), dashboards ConfigMap from `dashboards/*.json`, Deployment (non-root 472, served under `/grafana`, **anonymous Viewer, no login form, no basic auth**: nobody can edit in the UI, changes go through git; no analytics/update calls from the VM; 96Mi / 256Mi) |
+| `deploy/helm/agentbazaar/dashboards/agentbazaar-platform.json` | the dashboard (19 panels, 5 rows), generated as JSON and versioned in git |
+| `deploy/helm/agentbazaar/templates/_helpers.tpl`, `templates/dapr.yaml` | helper `ab.daprTracing` → `ab.daprObservability`: tracing + `metrics: {enabled: true, http: {increasedCardinality: false}}` in both Dapr Configurations |
+| `deploy/helm/agentbazaar/templates/ingress.yaml` | `/grafana` → `grafana:3000` |
+| `deploy/helm/agentbazaar/values.yaml` | `prometheus: {image, retention: 24h}`, `grafana: {image}` |
+
+The dashboard **AgentBazaar — platform** (home page of Grafana):
+
+| Row | Panels (PromQL on Dapr's own metrics) |
+|---|---|
+| Purchases | escrows completed / failed, intents finished by status (`dapr_runtime_workflow_execution_count`), negotiation turns (`dapr_runtime_actor_reminders_fired_total`) |
+| LLM | calls per minute by result, failure ratio, p95 latency per agent (`dapr_component_conversation_*`) |
+| Service calls | calls/s, 5xx/s and p95 latency per **caller → callee** (`dapr_runtime_service_invocation_*`) |
+| Resiliency | open circuit breakers (`dapr_resiliency_cb_state{status="open"}`), policy activations (`dapr_resiliency_count`) |
+| Workflows and state | p95 latency per workflow activity, p95 Redis state-store latency per app |
+
+Checks before deploying:
+```
+$ helm lint deploy/helm/agentbazaar                    → 1 chart(s) linted, 0 chart(s) failed
+$ kubectl apply --dry-run=server -f rendered.yaml       → serviceaccount/role/rolebinding/configmaps/services/deployments
+                                                          prometheus + grafana created; configuration.dapr.io/agentbazaar,
+                                                          wallet-service-config configured (CRD accepts the metrics block)
+$ docker run --rm --entrypoint promtool prom/prometheus:v3.17.0 check config prometheus.yml
+ SUCCESS: /cfg/prometheus.yml is valid prometheus config file syntax          (image removed afterwards)
+```
+Chart-only change: no CI. Argo CD adds Prometheus + Grafana and restarts the 10 Dapr pods (`checksum/dapr`: the
+Configuration changed). Disk 77 %, RAM 2.4 Gi available before the deploy.
