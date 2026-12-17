@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from agentbazaar_common.tracing import TraceContextMiddleware
 from fastapi import FastAPI
 
 from app.adapters.db import Database
@@ -24,6 +25,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await db.dispose()
 
     app = FastAPI(title="catalog-service", lifespan=lifespan)
+    app.add_middleware(TraceContextMiddleware)  # forward traceparent (M5 step 11.4)
     app.include_router(router)
     app.include_router(reservations_router)
     return app

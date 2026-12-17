@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, ClassVar
 
+from agentbazaar_common import tracing
 from agentbazaar_common.events import NEGOTIATION_STARTED, SessionEvent
 from agentbazaar_common.session import OpenSession
 from dapr.actor import Actor, ActorInterface, Remindable, actormethod
@@ -67,7 +68,9 @@ class NegotiationSession(Actor, NegotiationSessionInterface, Remindable):
         existing = await self._load()
         if existing is not None:
             return existing.view().model_dump(mode="json")
-        state = SessionState.opened(OpenSession.model_validate(data), time.time())
+        state = SessionState.opened(
+            OpenSession.model_validate(data), time.time(), trace=tracing.current_traceparent()
+        )
         await self._save(state)
         await self._drive_soon()
         log.info("session %s opened (%s vs %s)", state.session_id, state.buyer_id, state.shop_id)
@@ -92,6 +95,10 @@ class NegotiationSession(Actor, NegotiationSessionInterface, Remindable):
         if session is None or session.terminal:
             await self.unregister_reminder(DRIVE)
             return
+        with tracing.use(session.trace):  # each turn joins the trace the session was opened in
+            await self._play_turn(session)
+
+    async def _play_turn(self, session: SessionState) -> None:
         deps = self._deps()
         result = await deps.engine.step(session, time.time())
         if not result.progressed:

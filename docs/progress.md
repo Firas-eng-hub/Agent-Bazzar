@@ -2216,3 +2216,94 @@ $ helm template … | grep -c checksum/dapr            → 10
 $ kubectl apply --dry-run=server -f rendered.yaml    → configmap/jaeger-config, service/jaeger, deployment.apps/jaeger created (server dry run)
 ```
 Chart-only change: no CI run, no new app image (step 10.5). Argo CD adds Jaeger and restarts the 10 Dapr pods.
+
+### 11.2 Deploy (commands run by Claude at the student's request) ✅
+
+```
+$ git commit -m "M5 step 11.1: Jaeger v2 (in-memory) + Dapr OTLP tracing, UI at /jaeger" && git push
+   4807957..169e015  main -> main                                  (12:42:36)
+$ gh run list --limit 1          → no new run (chart-only commit, step 10.5)
+$ kubectl get application agentbazaar -n argocd   → Synced 169e015 at 12:43:14   (38 s after the push)
+$ kubectl get pods -n agentbazaar                  → jaeger 1/1 (new) + the 10 Dapr pods restarted (checksum/dapr), all Ready at 12:44:37
+$ curl -s -o /dev/null -w "%{http_code}" http://localhost/jaeger/     → 200
+$ curl -s http://localhost/jaeger/api/v3/services
+{"services":["wallet-service","gateway","guardrail-service","seller-medina","buyer-agent","catalog-service",
+             "negotiation-service","seller-premium","seller-techzone","escrow-service","jaeger"]}
+```
+Push → everything Ready in **2 min**, no CI. RAM **2.5 Gi available (unchanged)**, disk 77 %.
+
+### 11.3 Look at a real purchase in Jaeger (Claude)
+
+One purchase on the cluster (`scripts/wallet-reset.sh` then `GATEWAY_URL=http://localhost/api scripts/smoke.sh`):
+deal at **1447 TND**, escrow `esc-8dcc…` `COMPLETED` at 12:46:46, wallet back to 5000 with `wallet-reset.sh`
+(`u42: 3553.000 TND + 1447.000 -> 5000.000 TND`). Then every span of those ~2 minutes was read from Jaeger's API
+(`GET /jaeger/api/v3/traces?query.service_name=<svc>&…`, OTLP JSON) and grouped by trace id:
+
+| What | Value |
+|---|---|
+| spans for one purchase | **1 414** |
+| separate traces | **645** |
+| traces with more than one service | 188 |
+| most services in a single trace | **3** (caller sidecar → callee sidecar, one hop) |
+| biggest traces | 34 spans, 1 service: a workflow run rooted at `/TaskHubSidecarService/StartInstance` (buyer-agent, sellers' LLM agent) |
+
+The most common trace roots show where the chain breaks:
+
+| Trace root (count) | Why a new trace starts there |
+|---|---|
+| `buyer-agent CompleteOrchestratorTask` (86), `seller-* CompleteOrchestratorTask` (50) | workflow steps: the workflow was started without the caller's trace |
+| `gateway CallLocal/buyer-agent/intents/*` (75) | the UI / smoke script polling the intent: one trace per poll (correct: separate requests) |
+| `negotiation-service RegisterActorReminder` (23), `…/guardrail-service/check` (23), `…/publish/negotiation.message` (23) | each negotiation turn runs from an actor **reminder**, which carries no trace |
+| `buyer-agent StartInstance` (13) | each start of a workflow (intent, LLM agent) begins a new trace |
+
+So the diagnosis from the docs is confirmed by measurement: **every chain breaks after one hop**. The places
+where it breaks are our own code: workflow starts, actor reminders, and outgoing calls that do not forward the
+`traceparent` they received.
+
+**Even broken traces already answer questions.** Durations per span type (p50 / max, ms):
+
+| Span | n | p50 | max | Reading |
+|---|---|---|---|---|
+| LLM call, buyer (`ConverseAlpha2`) | 22 | 176 | 3 459 | fast when it fails fast (see below) |
+| LLM call, sellers | 14 | 639 | 3 304 | |
+| actor → seller `/turn` | 11 | 3 248 | 14 389 | a turn = LLM text + state; the slowest step of a purchase |
+| actor → buyer `/turn` | 12 | 6 542 | 10 537 | |
+| actor → guardrail `/check` | 23 | 17 | 2 520 | |
+| escrow → wallet | 3 | 58 | 2 279 | |
+| escrow → SMTP binding (Mailpit) | 1 | 221 | | |
+| gateway → catalog `/shops` | 2 | 19 | 19 | the 2.3 s calls of step 10.6 did not happen during this window |
+
+And the LLM errors, grouped by message (18 of 36 calls failed):
+
+| Error on `ConverseAlpha2` | Count |
+|---|---|
+| `API returned unexpected status code: 429: Rate limit reached for model openai/gpt-oss-20b` | 13 |
+| `circuit breaker is open` | 5 |
+
+The second line is the **LLM circuit breaker from step 10 at work**: after Groq's 429s it stopped calling, and those
+calls failed at once instead of waiting. The daprd logs could only show that the `llm` target was *loaded*. The trace shows
+it *acting*. The agents fell back to their template text, and the deal still closed at the deterministic price.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Jaeger running, UI at `/jaeger`, all 10 Dapr apps reporting | ✅ |
+| extra RAM | ≈ 0 (2.5 Gi available before and after) |
+| one purchase = one trace | ❌ 645 traces, max 3 services each: context is lost at workflow starts, reminders and in our HTTP calls |
+| traces useful anyway | ✅ per-hop latency; Groq 429s; LLM circuit breaker opening (first proof it acts) |
+
+### 11.4 Design: carry the trace context through our code
+
+The SDK code (`dapr-ext-workflow` 1.19, `_durabletask/worker.py`) and a small local test showed what is needed:
+
+| Gap | Fix |
+|---|---|
+| outgoing calls don't forward `traceparent` | new `agentbazaar_common.tracing`: an ASGI middleware puts the incoming `traceparent` into the OpenTelemetry **context**; `DaprInvoker` adds it to every call (invoke, publish, state, bindings). Needs only `opentelemetry-api` (no SDK, no exporter: local test showed it hands the incoming id on unchanged, so the callee's span hangs under the caller's sidecar span) |
+| workflow **activities** | nothing to write: when `opentelemetry` is importable, the workflow worker already runs each activity inside the workflow's trace (`_activity_span(req.parentTraceContext)`); `DaprInvoker` then forwards it |
+| workflow **start** (intent, escrow) | the Python client sends no trace on `StartInstance`. Start through Dapr's HTTP API instead (`POST /v1.0/workflows/dapr/<name>/start?instanceID=…`) with `DaprInvoker`, so the call carries `traceparent` |
+| actor **reminders** (each turn) | the session saves the `traceparent` it was opened with; `receive_reminder` restores it before running the turn |
+| LLM agent workflows (Dapr Agents' own `StartInstance`) | left as separate traces: framework code. The LLM call spans stay visible on their own |
+
+This one needs new images (code in `libs/common` + 8 services), so it goes through CI. Disk is at 77 %, under the
+80 % limit.

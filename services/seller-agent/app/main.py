@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from agentbazaar_common.dapr import DaprInvoker
+from agentbazaar_common.tracing import TraceContextMiddleware
 from fastapi import FastAPI
 
 from app.adapters.catalog import PricingClient
@@ -43,5 +44,6 @@ def create_app(settings: Settings | None = None, talker: Talker | None = None) -
         await dapr.aclose()
 
     app = FastAPI(title=f"seller-agent ({cfg.shop_id})", lifespan=lifespan)
+    app.add_middleware(TraceContextMiddleware)  # forward traceparent (M5 step 11.4)
     app.include_router(router)
     return app

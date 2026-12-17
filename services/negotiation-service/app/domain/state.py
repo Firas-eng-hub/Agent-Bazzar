@@ -9,15 +9,18 @@ class SessionState(SessionView):
     buyer_app_id: str
     seller_app_id: str
     turn_started_at: float
+    # traceparent of the open call: turns run from reminders, which carry no trace (step 11.4)
+    trace: str | None = None
 
     @classmethod
-    def opened(cls, req: OpenSession, now: float) -> "SessionState":
+    def opened(cls, req: OpenSession, now: float, trace: str | None = None) -> "SessionState":
         return cls(
             **req.model_dump(exclude={"mandate"}),
             mandate=req.mandate,
             status=SessionStatus.BUYER_TURN,
             round=1,
             turn_started_at=now,
+            trace=trace,
         )
 
     @property

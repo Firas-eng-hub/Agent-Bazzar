@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from agentbazaar_common.dapr import DaprInvoker
+from agentbazaar_common.tracing import TraceContextMiddleware
 from dapr.actor.runtime.config import ActorRuntimeConfig
 from dapr.actor.runtime.runtime import ActorRuntime
 from dapr.ext.fastapi import DaprActor
@@ -53,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await agents_dapr.aclose()
 
     app = FastAPI(title="negotiation-service", lifespan=lifespan)
+    app.add_middleware(TraceContextMiddleware)  # forward traceparent (M5 step 11.4)
     actor = DaprActor(app)
     app.add_exception_handler(ActorUnavailable, _actor_unavailable)
     app.include_router(router)

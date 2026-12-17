@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from agentbazaar_common.dapr import DaprInvokeError, DaprInvoker
+from agentbazaar_common.tracing import TraceContextMiddleware
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -44,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await dapr.aclose()
 
     app = FastAPI(title="gateway", lifespan=lifespan)
+    app.add_middleware(TraceContextMiddleware)  # forward traceparent (M5 step 11.4)
     app.add_exception_handler(DaprInvokeError, _upstream_error)
     app.include_router(router)
     app.include_router(intents_router)
