@@ -1,0 +1,57 @@
+# Chaos Mesh (M5 step 14): breaks things on purpose (pod kills, network delay, HTTP faults) to prove the platform
+# recovers. Installed by Argo CD from the upstream Helm chart, like KEDA (step 13): version pinned here.
+# Sync wave -1: the Chaos Mesh CRDs (PodChaos, NetworkChaos, HTTPChaos) exist before anything uses them.
+# The experiments themselves live in chaos/ and are applied by hand: a fault must never be auto-synced from git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: chaos-mesh
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: default
+  source:
+    repoURL: https://charts.chaos-mesh.org
+    chart: chaos-mesh
+    targetRevision: 2.8.10
+    helm:
+      releaseName: chaos-mesh
+      valuesObject:
+        enableProfiling: false        # no pprof endpoints
+        controllerManager:
+          replicaCount: 1             # chart default 3 (HA); one VM, one replica is enough
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 256Mi}
+        chaosDaemon:                  # DaemonSet: one privileged pod per node, enters target pods' namespaces
+          runtime: containerd         # chart default is docker; k3s ships its own containerd
+          socketPath: /run/k3s/containerd/containerd.sock   # seen in the containerd-shim args (-address) on the VM
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 256Mi}
+        dashboard:
+          create: false               # web UI not needed: experiments are YAML files in git, applied with kubectl
+        dnsServer:
+          create: false               # only DNSChaos needs it; none of our 4 experiments does
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: chaos-mesh
+  # The chart generates its TLS certificates (webhook, controller <-> daemon mTLS) with genCA at every render.
+  # Argo CD renders on every refresh, so without this the app is always OutOfSync and self-heal would rotate
+  # the certificates under running pods (webhook calls and daemon mTLS then fail). Keep the first ones.
+  ignoreDifferences:
+    - kind: Secret
+      jsonPointers: [/data]
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+      jqPathExpressions: ['.webhooks[].clientConfig.caBundle']
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+      jqPathExpressions: ['.webhooks[].clientConfig.caBundle']
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true          # the Chaos Mesh CRDs are too large for client-side apply's annotation
+      - RespectIgnoreDifferences=true # a sync also leaves the ignored fields (certificates) as they are
