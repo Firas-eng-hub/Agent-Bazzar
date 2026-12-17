@@ -78,6 +78,7 @@ spec:
             - {name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false"}
             - {name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES, value: "false"}
             - {name: GF_NEWS_NEWS_FEED_ENABLED, value: "false"}
+            - {name: GOMEMLIMIT, value: 400MiB}                       # Go GC works harder before the cgroup limit
           ports: [{containerPort: 3000}]
           readinessProbe:
             httpGet: {path: /api/health, port: 3000}
@@ -88,10 +89,11 @@ spec:
             - {name: dashboards, mountPath: /etc/grafana/dashboards}
             - {name: data, mountPath: /var/lib/grafana}
           resources:
-            # 256Mi was too small (step 12.2): heap ~150 MB + the page cache of Grafana's large binary hit the limit,
-            # pages were evicted and re-read from disk (6 787 major faults), first start took > 20 min
-            requests: {cpu: 20m, memory: 128Mi}
-            limits: {memory: 512Mi}
+            # 256Mi (12.2) and 512Mi (12.4) were too small: heap (330 MB after a reboot) + the page cache of
+            # Grafana's large binary hit the limit, pages were evicted and re-read from disk (14 411 major
+            # faults, 29 % of the time stalled), probes timed out. GOMEMLIMIT keeps the Go heap below the limit.
+            requests: {cpu: 20m, memory: 256Mi}
+            limits: {memory: 768Mi}
       volumes:
         - name: provisioning
           configMap: {name: grafana-provisioning}
