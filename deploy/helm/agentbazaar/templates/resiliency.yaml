@@ -28,10 +28,11 @@ spec:
         duration: 200ms
         maxRetries: 3
     circuitBreakers:
-      # after 5 failures in a row, stop calling for 30 s (fail fast), then let 1 test call through
+      # after 5 failures in a row, stop calling for 10 s (fail fast), then let 1 test call through.
+      # 10 s, not 30 s: a pod restarts in ~15 s; with 30 s users saw errors 24 s after catalog was back (step 10.4)
       backend:
         maxRequests: 1
-        timeout: 30s
+        timeout: 10s
         trip: consecutiveFailures > 5
       # Groq free tier answers 429 in bursts: after 3 failures stop calling for 30 s, so agents
       # use their template text at once instead of waiting 8 s per turn (prices never depend on it)
