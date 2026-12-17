@@ -29,6 +29,16 @@ data:
 {{ (.Files.Glob "dashboards/*.json").AsConfig | indent 2 }}
 ---
 apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-data
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ .Values.storageClass }}
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: grafana
@@ -78,12 +88,14 @@ spec:
             - {name: dashboards, mountPath: /etc/grafana/dashboards}
             - {name: data, mountPath: /var/lib/grafana}
           resources:
-            requests: {cpu: 20m, memory: 96Mi}
-            limits: {memory: 256Mi}
+            # 256Mi was too small (step 12.2): heap ~150 MB + the page cache of Grafana's large binary hit the limit,
+            # pages were evicted and re-read from disk (6 787 major faults), first start took > 20 min
+            requests: {cpu: 20m, memory: 128Mi}
+            limits: {memory: 512Mi}
       volumes:
         - name: provisioning
           configMap: {name: grafana-provisioning}
         - name: dashboards
           configMap: {name: grafana-dashboards}
-        - name: data
-          emptyDir: {}
+        - name: data             # SQLite: kept across restarts, so the first-start migrations run once
+          persistentVolumeClaim: {claimName: grafana-data}
