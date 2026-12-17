@@ -6,7 +6,9 @@ name: ci
 on:
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**/*.md"]      # a docs-only commit does not need CI
+    # docs-only commits need no CI; chart/GitOps-only commits (deploy/**) need no new images:
+    # Argo CD applies them straight from git (M5 step 10.5)
+    paths-ignore: ["docs/**", "**/*.md", "deploy/**"]
   pull_request:
     paths-ignore: ["docs/**", "**/*.md"]
 

@@ -1894,3 +1894,123 @@ INFO:     Application shutdown complete.
 INFO:     Finished server process [453987]
 exit=0
 ```
+
+### 10.3 Deploy (student) ✅
+
+```
+$ git add -A && git commit -m "M5 step 10: Dapr resiliency policy + graceful shutdown (exit 0 on SIGTERM)" && git push
+[main 6de9851] ... 14 files changed, 329 insertions(+), 9 deletions(-)
+   700487f..6de9851  main -> main
+```
+(`git pull --rebase` before it refused because of the unstaged changes; harmless, since the remote had nothing new.)
+
+| t | What happened | Who |
+|---|---|---|
+| 0 | push `6de9851` | student |
+| ≈ 4 min | CI run 50047084906 green (lint, tests ×9 incl. the new `test_serve.py`, mypy, eval gate, 9 images + Trivy) | GitHub Actions |
+| | `7f945b9 deploy: images sha-6de9851 [skip ci]` | CI `deploy` job |
+| ≈ 9 min | 11 pods on `sha-6de9851`, 2/2; Argo CD `Synced Healthy 7f945b9`; `kubectl get resiliency` → `agentbazaar` | Argo CD |
+
+The 4 agent pods were last: their images are the largest (Dapr Agents + LLM SDKs), so they stayed in
+`ContainerCreating` for ~3 min during the pull. After the rollout: RAM 2.5 Gi available, **disk 80 %**.
+
+### 10.4 Verify (commands run by Claude at the student's request)
+
+**a) Every sidecar loaded the policy**, including the agents that use the `llm` target:
+```
+$ kubectl logs -n agentbazaar deploy/<name> -c daprd | grep -i resiliency
+gateway:          msg="Loading Resiliency configuration: agentbazaar"
+buyer-agent:      msg="Loading Resiliency configuration: agentbazaar"  msg="Component loaded: llm (conversation.openai/v1)"
+seller-techzone:  msg="Loading Resiliency configuration: agentbazaar"  msg="Component loaded: llm (conversation.openai/v1)"
+                  msg="Hot reloading enabled. Daprd will reload ... 'Resiliency' ... resources when they are added, updated or deleted."
+```
+No `Could not read resiliency policy` warning: the `llm` component target and the `matching` codes were accepted.
+Bonus found in the log: Dapr 1.19 **hot-reloads** Resiliency resources, so a later change to the policy applies
+without restarting any pod.
+
+**b) Graceful shutdown: a stopped pod is now `Completed`, not `Error`.** Same test as 10.1:
+```
+$ kubectl delete pod -n agentbazaar escrow-service-544966fd44-ktxs2 --wait=false
+container states:   app=0/Completed   daprd=0/Completed          (before step 10: app=1/Error)
+```
+
+**c) A dependency goes down: retry, circuit breaker, recovery.** `GET /api/shops` (browser → Traefik → gateway →
+gateway's sidecar → catalog-service) every 0.5 s for 68 s. The catalog pod was deleted at 12:08:51.6 (t ≈ 2 s).
+
+```
+  t (s)  HTTP  time (s)
+   0.1   502   5.44      ← first call: the sidecar retries, then gives up
+   9.1   502   0.04      ← from here on: fails in ~20 ms, catalog is not even called (breaker open)
+  ...    502   0.02      (×38 calls)
+  38.1   200   2.41      ← breaker half-open: one test call goes through, catalog answers
+  41.1   200   0.05      ← normal again
+```
+```
+$ kubectl logs -n agentbazaar deploy/gateway -c daprd --since=2m | grep -i -E "circuit|retry"
+12:08:52.8  Error processing operation endpoint[catalog-service, catalog-service:shops]. Retrying in 692ms…
+12:08:56.3  Error processing operation endpoint[catalog-service, catalog-service:shops]. Retrying in 546ms…
+12:08:57.6  Circuit breaker "catalog-service:shops" changed state from closed to open
+12:09:27.9  Circuit breaker "catalog-service:shops" changed state from open to half-open
+12:09:30.3  Circuit breaker "catalog-service:shops" changed state from half-open to closed
+$ kubectl get pod -l app=catalog-service -o jsonpath=...       new pod Ready = 12:09:06
+```
+
+The timeline, end to end:
+
+| Time (UTC) | Event |
+|---|---|
+| 12:08:51.6 | catalog pod deleted (`maxSurge: 0`: no catalog pod at all until the new one is Ready) |
+| 12:08:52.8 – 56.3 | gateway's sidecar retries with exponential backoff (692 ms, 546 ms: random 0.5–1.5 × factor) |
+| 12:08:57.6 | > 5 consecutive failures → breaker **open**: callers get an error in ~20 ms instead of waiting 5 s each |
+| 12:09:06 | new catalog pod Ready (**outage ≈ 14 s**) |
+| 12:09:27.9 | 30 s after opening → **half-open**, one test call allowed |
+| 12:09:30.3 | test call OK → **closed**, traffic flows |
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Resiliency loaded by every sidecar (incl. the `llm` component target) | ✅ `Loading Resiliency configuration: agentbazaar`, no parse warning |
+| Stopped pod exit status | ✅ `app=0/Completed daprd=0/Completed` (was `app=1/Error`) |
+| Retries with backoff on a down dependency | ✅ visible in the caller's sidecar log |
+| Circuit breaker opens, fails fast, half-opens, closes | ✅ open after the 6th failure; ~20 ms answers while open; closed after one good test call |
+| Breaker is per endpoint | ✅ named `catalog-service:shops`: other catalog operations keep their own state |
+| ⚠️ Finding | the breaker stayed open **24 s after catalog was back** (Ready 12:09:06, closed 12:09:30). With pods that restart in ~15 s, a 30 s open time makes the outage seen by users 2.5× longer than the real one → tune to 10 s (step 10.5) |
+
+What this proves: failure handling now lives in the platform, not in each service. Retries, timeouts and
+fail-fast are declared once in YAML, applied by every sidecar, and visible in the logs. A clean stop is now reported as
+clean (`Completed`), so a real crash (`Error`) stands out again. The test also shows that a resilience setting
+has a cost: a long breaker hides a quick recovery. That is why the next change tunes the value from a measurement
+instead of a guess.
+
+### 10.5 Tune the breaker from the measurement, and let chart-only changes skip CI
+
+**What step 10.5 is about.** Step 10.4 measured a real outage: catalog was gone for 14 s, but users got errors for
+38 s, because the breaker stays open for its full 30 s even after the service is back. The obvious fix is one
+number (30 s → 10 s). Shipping it showed a second problem, this time in our delivery pipeline: CI runs on every push
+except docs, so even a one-line YAML change in the chart would build 9 new images, bump the tag and restart all
+11 pods, adding ~0.8 GB to a disk already at 80 %. Yet Dapr hot-reloads Resiliency resources (seen in 10.4), so this
+change needs **no new image and no restart** at all. Step 10.5 makes the pipeline match that: chart-only commits
+go straight from git to Argo CD, and the cluster takes the new policy while running.
+
+**Free disk first (student, sudo):**
+```
+$ sudo k3s crictl rmi --prune          # removes images no container uses (the previous tags, e.g. sha-8ad7067)
+$ df -h /
+/dev/sda2        50G   36G   12G  76% /     (was 80 % after the step 10.3 rollout)
+```
+Same cleanup the kubelet's image GC would do by itself at 85 %, but done before the next rollout instead of during it.
+
+**Files changed (Claude):**
+
+| File | Change | Why |
+|---|---|---|
+| `deploy/helm/agentbazaar/templates/resiliency.yaml` | breaker `backend`: `timeout: 30s` → `10s` | pods restart in ~15 s; with 30 s the breaker hid the recovery for 24 s (10.4c) |
+| `.github/workflows/ci.yml` | `paths-ignore: ["docs/**", "**/*.md", "deploy/**"]` | a commit that only touches the chart or the GitOps manifests needs no tests and no new images: Argo CD applies it from git. The CI bot's own tag commit already carries `[skip ci]`; this covers human chart edits |
+
+They are pushed as **two commits** on purpose, so each one is shown on its own:
+
+| Commit | Content | Expected |
+|---|---|---|
+| A | `ci.yml` + this log | CI runs (the workflow file itself changed), one last full rollout |
+| B | `resiliency.yaml` only | **no CI run**; Argo CD syncs the Resiliency; sidecars hot-reload it; **no pod restarts** (pod ages unchanged) |
