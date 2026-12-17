@@ -52,7 +52,7 @@ data:
           - source_labels: [__name__]
             action: keep
             regex: >-
-              dapr_(runtime_service_invocation_(req_sent_total|res_recv_total|res_recv_latency_ms_.*)|resiliency_.*|runtime_workflow_(execution|activity_execution)_.*|component_conversation_.*|component_state_(count|latencies_.*)|component_pubsub_(egress|ingress)_count|component_output_binding_count|runtime_actor_reminders_fired_total|runtime_actor_pending_actor_calls|http_server_request_count)
+              dapr_(runtime_service_invocation_(req_sent_total|req_recv_total|res_recv_total|res_recv_latency_ms_.*)|resiliency_.*|runtime_workflow_(execution|activity_execution)_.*|component_conversation_.*|component_state_(count|latencies_.*)|component_pubsub_(egress|ingress)_count|component_output_binding_count|runtime_actor_reminders_fired_total|runtime_actor_pending_actor_calls|http_server_request_count)
       - job_name: prometheus
         static_configs: [{targets: ["localhost:9090"]}]
 ---

@@ -1,0 +1,30 @@
+# KEDA ScaledObjects (M5 step 13, ADR 0006): every service with "autoscale" in values.yaml scales on the rate of
+# negotiation turns it receives, as counted by its own Dapr sidecar and scraped by Prometheus (step 12).
+# KEDA creates and drives a HorizontalPodAutoscaler: desired pods = ceil(turns per second / turnsPerPod).
+{{- range $name, $svc := .Values.services }}
+{{- if $svc.autoscale }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ab.labels" $ | nindent 4 }}
+spec:
+  scaleTargetRef: {name: {{ $name }}}
+  minReplicaCount: 1             # never 0: a turn must always find a pod
+  maxReplicaCount: {{ $svc.autoscale.max }}
+  pollingInterval: 15            # seconds between two Prometheus queries
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: {{ $.Values.keda.scaleDownAfter }}
+          policies: [{type: Pods, value: 1, periodSeconds: 60}]   # remove at most one pod per minute
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.{{ $.Release.Namespace }}.svc.cluster.local:9090
+        query: sum(rate(dapr_runtime_service_invocation_req_recv_total{app_id="{{ $name }}"}[1m]))
+        threshold: {{ $.Values.keda.turnsPerPod | quote }}
+{{- end }}
+{{- end }}

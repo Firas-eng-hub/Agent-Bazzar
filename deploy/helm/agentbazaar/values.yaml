@@ -21,6 +21,12 @@ jaeger:
 tracing:
   samplingRate: "1"              # 1 = trace every request (low traffic); production would sample, e.g. 0.1
 
+# ---- M5 step 13: KEDA (installed by deploy/gitops/apps/keda.yaml). Services with "autoscale" get a ScaledObject ----
+keda:
+  turnsPerPod: "0.15"            # target turns/s per pod: one purchase ≈ 0.07 turns/s per seller, so 1 pod;
+                                 # ~6 buyers at once ≈ 0.4 turns/s → 3 pods
+  scaleDownAfter: 120            # seconds of lower demand before removing a pod (no flapping between turns)
+
 # ---- M5 step 12: metrics. Prometheus scrapes every Dapr sidecar; Grafana at http://<host>/grafana ----
 prometheus:
   image: prom/prometheus:v3.17.0
@@ -115,6 +121,7 @@ services:
       STYLE: aggressive
       PERSONA: Quick and punchy; pushes for a fast close.
       MALICIOUS: "false"         # demo: "true" makes this seller send a prompt injection
+    autoscale: {max: 3}          # KEDA (step 13): 1 → 3 pods on negotiation turns per second
   seller-medina:
     image: seller-agent
     size: agent
@@ -124,6 +131,7 @@ services:
       STYLE: haggler
       PERSONA: Warm, loves banter and a good haggle, like a souk merchant.
       MALICIOUS: "false"
+    autoscale: {max: 3}
   seller-premium:
     image: seller-agent
     size: agent
@@ -133,6 +141,7 @@ services:
       STYLE: firm
       PERSONA: Polished and calm; stresses next-day shipping and warranty, rarely discounts.
       MALICIOUS: "false"
+    autoscale: {max: 3}
   web:
     image: web
     size: web

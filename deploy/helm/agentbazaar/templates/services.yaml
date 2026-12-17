@@ -29,7 +29,9 @@ metadata:
   name: {{ $name }}
   labels: {{- include "ab.labels" $ | nindent 4 }}
 spec:
+  {{- if not $svc.autoscale }}
   replicas: 1
+  {{- end }}                      # autoscaled: KEDA's HPA owns replicas (Argo CD must not reset it)
   strategy:                      # replace the pod instead of running old + new side by side:
     type: RollingUpdate          # a full redeploy must not double the RAM (the VM froze in step 6c)
     rollingUpdate: {maxSurge: 0, maxUnavailable: 1}

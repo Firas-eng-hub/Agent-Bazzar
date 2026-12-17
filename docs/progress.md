@@ -2747,3 +2747,40 @@ $ kubectl apply --dry-run=server -f deploy/gitops/apps/keda.yaml
 application.argoproj.io/keda created (server dry run)
 ```
 Disk 80 % before the deploy: prune images first (3 new images).
+
+Deploy (Claude, after the user's image prune):
+```
+$ git commit -m "M5 step 13.1: KEDA 2.21.2 via Argo CD; ADR 0005 …, ADR 0006 …" && git push   → d438754 (no CI: deploy/** and docs)
+$ kubectl get application keda -n argocd          → Synced Healthy, 239 s after the push (poll + 3 image pulls)
+$ kubectl get pods -n keda
+keda-admission-webhooks-…           1/1 Running
+keda-operator-…                     1/1 Running
+keda-operator-metrics-apiserver-…   1/1 Running
+$ kubectl get crd | grep keda.sh                  → scaledobjects, scaledjobs, triggerauthentications,
+                                                    clustertriggerauthentications, (cluster)cloudeventsources
+$ kubectl get apiservice v1beta1.external.metrics.k8s.io   → True Passed   (KEDA serves external metrics to the HPA)
+$ df -h /                                          → 82 %
+```
+KEDA was installed without a single manual `kubectl` or `helm` command: one file in `deploy/gitops/apps/`.
+
+### 13.2 Files: scale the sellers (written by Claude)
+
+| File | What |
+|---|---|
+| `deploy/helm/agentbazaar/templates/keda.yaml` (new) | one **ScaledObject** per service with `autoscale`: 1 → `max` pods, Prometheus trigger `sum(rate(dapr_runtime_service_invocation_req_recv_total{app_id="<seller>"}[1m]))`, threshold `keda.turnsPerPod` (0.15 turns/s per pod), poll every 15 s, scale down after 120 s of lower demand and at most one pod per minute |
+| `values.yaml` | `autoscale: {max: 3}` on the 3 sellers; `keda: {turnsPerPod: "0.15", scaleDownAfter: 120}` |
+| `templates/services.yaml` | an autoscaled Deployment has **no `replicas` field**: KEDA's HPA owns it (otherwise Argo CD self-heal would reset it to 1 every sync) |
+| `templates/prometheus.yaml` | keep-list + `req_recv_total` (turns received; until now only the caller side was kept) |
+| `dashboards/agentbazaar-platform.json` | row **Autoscaling (step 13, KEDA)**: turns/s per seller (KEDA's input), seller pods (scraped sidecars per seller) |
+| `scripts/load.sh` (new) | load test: N intents approved at once, waits for all, prints each outcome |
+
+Threshold choice: one purchase gives a seller ~6 turns in ~90 s ≈ 0.07 turns/s → 1 pod. About 6 buyers at once ≈ 0.4
+turns/s → ceil(0.4 / 0.15) = 3 pods.
+
+```
+$ helm lint                                      → 0 chart(s) failed
+$ kubectl apply --dry-run=server (rendered chart) → scaledobject.keda.sh/seller-{medina,premium,techzone} created
+                                                    (accepted by KEDA's admission webhook), 3 seller Deployments configured
+```
+Note: the Prometheus config change restarts Prometheus, and its TSDB is an `emptyDir`: the metrics history starts
+again (accepted, ADR 0005).
