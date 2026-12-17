@@ -71,7 +71,7 @@ ingress:
 # ---- 5.3: the application services ----
 image:
   registry: ghcr.io/firas-eng-hub/agentbazaar   # built, scanned and pushed by CI (step 8.3), public packages
-  tag: "sha-1933847"             # written by CI (job "deploy", step 8.4) after every green build; do not edit by hand
+  tag: "sha-60ad26f"             # written by CI (job "deploy", step 8.4) after every green build; do not edit by hand
   pullPolicy: IfNotPresent       # sha tags are immutable: pull once, then use the node's copy
 
 resources:                       # memory budget: the whole stack must fit in ~5 GB
