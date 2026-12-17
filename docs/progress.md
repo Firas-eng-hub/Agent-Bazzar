@@ -2670,3 +2670,80 @@ so a dashboard needs no code in the services, only a well-chosen query. It also 
 mention: a counter's first increment is invisible to `increase()`, and a pod can be throttled by its memory limit
 for 20 minutes without one OOM kill or Kubernetes event. Only the cgroup counters showed it. **Still open:** LLM
 tokens/cost (needs code in the agents), the 33.5 % LLM failure rate (Groq 429s).
+
+## Step 13 — Autoscaling with KEDA
+
+**What step 13 is about.** Until now every service runs exactly one pod, whatever the load. If ten buyers start
+negotiating at once, each shop's seller agent has to answer ten conversations with one pod. Kubernetes can add pods
+by itself (a HorizontalPodAutoscaler), but its built-in signal is CPU, and an AI agent spends its time *waiting* for
+the LLM, not computing. **KEDA** (Kubernetes Event-Driven Autoscaling) lets the cluster scale on a *business* signal
+instead. Step 13 installs KEDA and lets each shop's seller agent grow from 1 to 3 pods when it receives more negotiation
+turns per second, and shrink back when the rush is over (ARCHITECTURE §9.6). Before writing anything, this step also
+fixed the documents: the VM grew to 9 vCPU / 11 GB, and ARCHITECTURE still described several things that were never
+built or were built differently.
+
+### 13.0 Design: the planned trigger could not work (Claude)
+
+ARCHITECTURE said: *"KEDA scales seller-agents on Redis Stream lag"*. Checked against the code and the cluster:
+
+```
+$ grep -rn "/dapr/subscribe" services/*/app        → only buyer-agent and gateway subscribe to topics
+$ kubectl exec redis-0 -- redis-cli XINFO GROUPS intent.created
+name buyer-agent  consumers 1  pending 0  lag 0
+```
+
+- The **sellers read no stream**: the negotiation actor calls them directly for every turn. A stream-lag trigger on
+  the sellers has nothing to measure.
+- buyer-agent does read `intent.created`, but its handler only **starts a workflow and acknowledges** in
+  milliseconds. The real work (2 minutes of negotiation) happens afterwards, so the lag stays at 0 under any load.
+- The sidecars have no gauge for "workflows in progress", only counters.
+
+What does measure seller demand: each seller's sidecar counts the turns it receives, and Prometheus (step 12) already
+scrapes it:
+```
+dapr_runtime_service_invocation_req_recv_total{app_id="seller-medina",src_app_id="negotiation-service"} 4
+```
+The sellers keep no state in memory between turns (`CONCESSIONS` is a constant; history comes with each request), so
+several pods of one shop are safe.
+
+| Decision | Why |
+|---|---|
+| Scale each **seller** deployment 1 → 3 on `sum(rate(…req_recv_total{app_id="<seller>"}[1m]))` (KEDA **Prometheus** scaler) | demand signal = turns per second; reuses Prometheus |
+| Minimum 1, never 0 | a turn must always find a pod (scale-to-zero would need the KEDA HTTP add-on in the call path) |
+| Install KEDA with an **Argo CD Application** (`deploy/gitops/apps/keda.yaml`), not an Ansible role | same GitOps path as the app: pinned version in git, no sudo, upgrade = commit |
+| Install first (13.1), ScaledObjects in a second commit (13.2) | the ScaledObject CRD must exist before the chart uses it |
+| Honest limit | the bottleneck is Groq's rate limit: more seller pods do not make the LLM faster. The step shows the scaling mechanism |
+
+Recorded in **ADR 0006** (proposed until the load test) and **ADR 0005** (observability as built, steps 11-12).
+
+**Documents brought up to date** (`docs/ARCHITECTURE.md`, outside the repo, and `CLAUDE.md`):
+
+| Section | Was | Now |
+|---|---|---|
+| §1, §10, CLAUDE.md | 6 vCPU / 7.2 GB | 9 vCPU / 11 GB; §10 has a *measured* column: k3s 1.1 GB, dapr-system 0.27 GB, agentbazaar 1.79 GB, argocd 0.16 GB → **≈ 3.4 GB** |
+| §2, §3 guardrail | Python + OPA/Rego, live Configuration flags | pure Python rules (no OPA); flags marked *planned* |
+| §3, §7, §8 | `inventory.*` events, `agent.llm_usage`, escrow cron, `guardrail-config` | marked *planned, not built* |
+| §8 | `llm`: Gemini / OpenAI / … | `conversation.openai` pointed at Groq; + Resiliency and Configuration (tracing, metrics) rows |
+| §9.1 | observability / keda / chaos-mesh namespaces | Jaeger, Prometheus, Grafana in `agentbazaar`; keda by Argo CD |
+| §9.3 | Syft SBOM + cosign | Trivy only (SBOM/cosign marked *planned*) |
+| §9.4 | roles docker, observability, keda, chaos-mesh | real roles (common, k3s, helm, dapr, secrets, argocd) + GitOps for add-ons |
+| §9.5 | Dapr → OTel Collector → Jaeger, Loki | as built: Jaeger v2 direct OTLP, Prometheus, Grafana; Loki/LLM cost *planned* |
+| §9.6 | KEDA on stream lag | KEDA on turn rate (this step) |
+| §12 | — | M1-M4 **Done**, M5 progress per step |
+
+### 13.1 Files: install KEDA (written by Claude)
+
+| File | What |
+|---|---|
+| `deploy/gitops/apps/keda.yaml` | Argo CD Application: chart `keda` 2.21.2 from `https://kedacore.github.io/charts`, namespace `keda` (created by Argo CD), sync wave -1, `ServerSideApply` (KEDA's CRDs are too big for client-side apply), limits 256Mi operator / 256Mi metrics server / 128Mi webhook (chart default: 1000Mi each) |
+| `docs/decisions/0005-…md`, `0006-…md`, `README.md` | the two ADRs |
+
+Checks before deploying:
+```
+$ helm template keda --repo https://kedacore.github.io/charts keda --version 2.21.2 -f our-values.yaml
+29 resources; images ghcr.io/kedacore/keda:2.21.2, keda-metrics-apiserver:2.21.2, keda-admission-webhooks:2.21.2
+$ kubectl apply --dry-run=client -f rendered.yaml          → no errors
+$ kubectl apply --dry-run=server -f deploy/gitops/apps/keda.yaml
+application.argoproj.io/keda created (server dry run)
+```
+Disk 80 % before the deploy: prune images first (3 new images).

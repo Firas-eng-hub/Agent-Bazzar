@@ -1,0 +1,37 @@
+# KEDA (M5 step 13, ADR 0006): event-driven autoscaling, installed by Argo CD from the upstream Helm chart.
+# The root app-of-apps deploys this file like the app itself: version pinned here, upgraded by a commit.
+# Sync wave -1: the KEDA CRDs (ScaledObject) exist before the app chart that uses them.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keda
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: default
+  source:
+    repoURL: https://kedacore.github.io/charts
+    chart: keda
+    targetRevision: 2.21.2
+    helm:
+      releaseName: keda
+      valuesObject:
+        resources:                    # chart default: 1 CPU / 1000Mi limit per pod, far more than KEDA needs here
+          operator:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          metricServer:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          webhooks:                   # admission webhook: rejects an invalid ScaledObject at apply time
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: keda
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true          # KEDA's CRDs are too large for client-side apply's annotation
