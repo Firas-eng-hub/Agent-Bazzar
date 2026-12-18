@@ -49,6 +49,14 @@ spec:
     - group: admissionregistration.k8s.io
       kind: ValidatingWebhookConfiguration
       jqPathExpressions: ['.webhooks[].clientConfig.caBundle']
+    # The chart also sets "rollme: <randAlphaNum 5>" in both pod templates, so every render restarted the
+    # controller and the daemon (4 ReplicaSets in 3.5 min after install, step 14.1). Keep the live value.
+    - group: apps
+      kind: Deployment
+      jqPathExpressions: ['.spec.template.metadata.annotations.rollme']
+    - group: apps
+      kind: DaemonSet
+      jqPathExpressions: ['.spec.template.metadata.annotations.rollme']
   syncPolicy:
     automated: {prune: true, selfHeal: true}
     syncOptions:
