@@ -1,0 +1,18 @@
+# Chaos experiment 1 (M5 step 14.2): kill the buyer agent in the middle of a negotiation.
+# Question: the intent workflow is durable (Dapr Workflow, TR-7). Does it resume in the new pod and finish?
+# Applied by chaos/kill-buyer-mid-negotiation.sh at the right moment, never by Argo CD.
+#   gracePeriod 0 = SIGKILL, no clean shutdown: harder than a deploy (step 10), like a node crash.
+# PodChaos pod-kill is a one-shot action: delete the object before applying it again.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: kill-buyer-mid-negotiation
+  namespace: agentbazaar
+spec:
+  action: pod-kill
+  mode: one
+  gracePeriod: 0
+  selector:
+    namespaces: [agentbazaar]
+    labelSelectors:
+      app: buyer-agent

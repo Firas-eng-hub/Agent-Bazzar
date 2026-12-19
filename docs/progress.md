@@ -2886,3 +2886,192 @@ Reading the result:
 **What it proves:** the platform scales a single agent on a *business* signal (negotiation turns), not on CPU, and
 only the shop that is busy grows. It also shows the limit of scaling AI agents on a rate-limited LLM: more pods do
 not create more LLM quota, so the scaling stops at what the provider allows.
+
+
+## Step 14 — Chaos experiments (Chaos Mesh)
+
+**What step 14 is about.** Steps 10 to 13 gave the platform its safety nets: Dapr retries and circuit breakers,
+durable workflows for the buyer and the escrow saga, traces, dashboards, autoscaling. So far each of them was tested
+once, by hand, with a `kubectl delete pod` (step 10.6). A production team does not trust a safety net it has not seen
+catch someone. Step 14 adds **Chaos Mesh**, a tool that breaks things on purpose and on a schedule: it kills pods,
+delays network traffic, makes HTTP calls fail. Each experiment is a small YAML file in `chaos/` with a question and an
+expected answer (ARCHITECTURE §9.6): kill the buyer in the middle of a negotiation (does the workflow resume?), kill
+escrow while it locks the money (is anyone charged twice?), slow the wallet down (does the breaker open?), make the
+reservation fail after the money is locked (is the buyer refunded?). The answers are read from the same tools as
+before: `smoke.sh`, the wallet balances, Jaeger and Grafana.
+
+### 14.0 Design check before writing anything (Claude)
+
+The plan from ARCHITECTURE §9.6 was checked against the code and the resiliency policy of step 10. Two experiments
+had to change:
+
+| Planned | Problem found | Changed to |
+|---|---|---|
+| `wallet-latency-3s` → breaker opens, "UI shows retrying" | the wallet timeout is **5 s**: a 3 s delay never fails, so the breaker never opens. The web UI has no "retrying" state | **~6 s delay**: calls time out → retries → breaker opens → closes. Proof from the gateway timings, the sidecar logs and the Grafana resiliency panel (a UI state is M6 polish) |
+| `shipping-failure` → refund | shipping is simulated **inside** escrow-service (a timer + `ship_failure_rate`): no network call for Chaos Mesh to break | **HTTPChaos abort on catalog's reservation call**, which happens right after the funds are locked: same question (does the compensation refund the buyer?), with a real injected fault. `ship_failure_rate=1.0` stays as a fallback |
+
+Also checked: the containerd socket that chaos-daemon needs. k3s does not use the system containerd. The
+`containerd-shim` processes on the VM show `-address /run/k3s/containerd/containerd.sock`.
+
+Disk before the install (the two Chaos Mesh images are new on the VM):
+```
+$ sudo k3s crictl rmi --prune          (student)  → 82 %, nothing to remove: every k3s image is in use
+$ npm cache clean --force               (student)
+$ docker rmi enit-ci/backend:test enit-ci/frontend:test redis:6     (student, images of another project)
+$ df -h /                               → /dev/sda2  50G  38G  9.4G  80% /
+```
+
+### 14.1 Install Chaos Mesh with Argo CD (file written by Claude)
+
+| File | What |
+|---|---|
+| `deploy/gitops/apps/chaos-mesh.yaml` | Argo CD Application, upstream chart **chaos-mesh 2.8.10** (pinned), namespace `chaos-mesh`, sync wave −1 (CRDs before use), ServerSideApply (large CRDs), like KEDA in step 13 |
+
+Lean values, for a one-node VM:
+
+| Value | Chart default | Ours | Why |
+|---|---|---|---|
+| `controllerManager.replicaCount` | 3 | 1 | one node; HA would only cost memory |
+| `chaosDaemon.runtime` / `socketPath` | docker / `/var/run/docker.sock` | containerd / `/run/k3s/containerd/containerd.sock` | k3s runs its own containerd |
+| `dashboard.create`, `dnsServer.create` | true, true | false, false | experiments are YAML in git; no DNSChaos planned |
+| resources (controller, daemon) | none | 64Mi request / 256Mi limit each | stay inside the 300 MB budget of §10 |
+
+The experiments are **not** in an Argo CD app: they are applied by hand with `kubectl apply -f chaos/…`. A fault
+stored in git under self-heal would be re-applied forever.
+
+```
+$ helm template chaos-mesh ./chaos-mesh -f values.yaml     (Claude, before the push)
+  1 Deployment (replicas: 1), 1 DaemonSet, 4 Secret, 3 webhook configs, RBAC
+  socket volume: hostPath /run/k3s/containerd → /host-run/containerd.sock, args: --runtime containerd
+$ git push      46a9a8b  M5 step 14.1: Chaos Mesh 2.8.10 via Argo CD …   (student, chart-only: no CI run)
+$ kubectl get applications -n argocd      (16:07, ~4 min after the push)
+  chaos-mesh    Synced   Healthy
+$ kubectl get pods -n chaos-mesh
+  chaos-controller-manager-…   1/1   Running
+  chaos-daemon-xx8kz           1/1   Running
+$ kubectl get crd | grep -c chaos-mesh     → 23
+$ kubectl logs -n chaos-mesh ds/chaos-daemon
+  Starting grpc endpoint {"address": "0.0.0.0:31767", "runtime": "containerd"}
+  ERROR grant access to /dev/fuse {"error": "fail to find device cgroup"}   ← only IOChaos (disk faults) needs it; not used
+```
+
+**Two Helm-vs-GitOps traps, found by forcing a hard refresh** (`argocd.argoproj.io/refresh=hard`):
+
+1. **Certificates.** The chart creates its TLS certificates (admission webhook, controller ↔ daemon mTLS) with
+   `genCA` at every render. Argo CD renders at every refresh, so the app would always be OutOfSync, and self-heal
+   would replace the certificates under the running pods. This was handled in the first version of the file with
+   `ignoreDifferences` on the Secrets' `/data` and the webhooks' `caBundle`, plus `RespectIgnoreDifferences=true`.
+   Checked: the 4 Secrets were identical before and after the hard refresh, and the app stayed Synced.
+2. **`rollme`.** The chart also writes `rollme: {{ randAlphaNum 5 }}` into both pod templates, so **every render
+   restarted the controller and the daemon**: 4 ReplicaSets in 3.5 min, and `leader election lost` in the log. During
+   an experiment this would restart Chaos Mesh in the middle of a fault. Fix: `ignoreDifferences` on
+   `.spec.template.metadata.annotations.rollme` for the Deployment and the DaemonSet.
+
+```
+$ git push      a893b3e  M5 step 14.1: ignore the chart's random rollme annotation …   (student)
+$ kubectl get application root -n argocd -o jsonpath='{.status.sync.revision}'   → a893b3e
+before / after a hard refresh + 60 s (2026-12-19 10:28):
+  ReplicaSets: the same 4, active one chaos-controller-manager-789c67cbb (42h); daemon pod chaos-daemon-bxpsw (42h)
+  DaemonSet generation: 4 → 4;   chaos-mesh  Synced  Healthy
+```
+Side note: the controller restarted once on 2026-12-19 at 09:55 (`stopped leading`, exit 1, restarted by the
+kubelet). This is how controller-runtime reacts when it cannot renew its lease in time (here after the VM was
+paused). It is not a render restart: same ReplicaSet, restart count 1.
+
+Footprint: controller **18 MB** (`memory.current` of its cgroup). Disk 80 % → 82 % (the two images, ~0.9 GB), later 83 %.
+
+**Results of 14.1**
+
+| Check | Result |
+|---|---|
+| Installed by GitOps only | Argo CD Application, Synced Healthy ~4 min after the push |
+| chaos-daemon uses k3s containerd | ✅ `Starting grpc endpoint … "runtime": "containerd"` |
+| CRDs | 23 |
+| Stable under Argo CD refresh | ✅ after the `rollme` fix: no new ReplicaSet, no pod restart, certificates unchanged |
+| Memory | controller 18 MB; both pods limited to 256Mi |
+
+**What it proves:** a third-party chart can be run under GitOps, but "Synced" is not enough: two random values in the
+chart (`genCA`, `randAlphaNum`) would have rotated certificates and restarted pods on every refresh. Forcing a
+refresh and comparing before/after showed both.
+
+
+### 14.2 Experiment 1: kill the buyer agent mid-negotiation (Claude, at the student's request)
+
+**What 14.2 is about.** The buyer agent runs every purchase as a Dapr Workflow (TR-7): its state is stored after each
+step, so a crash should only pause it. But the buyer agent is also a *party* in the negotiations: the negotiation
+actor calls it for every buyer turn, and BR-8 says a party that stays silent for its whole turn (30 s,
+`turn_timeout_seconds`) loses. So this experiment asks two questions: does the **workflow** survive a crash, and does
+the **purchase** survive it?
+
+Files (written by Claude):
+
+| File | What |
+|---|---|
+| `chaos/kill-buyer-mid-negotiation.yaml` | PodChaos `pod-kill`, one pod with `app=buyer-agent`, `gracePeriod: 0` (SIGKILL: no clean shutdown, like a node crash) |
+| `chaos/kill-buyer-mid-negotiation.sh` | starts `scripts/smoke.sh`, waits until a session has 2 messages, applies the PodChaos, measures kill → new pod Ready, prints the outcome |
+| `.github/workflows/ci.yml` | `scripts/**`, `chaos/**` added to `paths-ignore`: an ops-only commit no longer rebuilds 9 images (it did for a script-only push in step 13) |
+
+The first run stopped silently after 6 s: the login `curl` hit the gateway's cold-start timeout, and under
+`set -e` a failing `$(…)` assignment exits without a message. Fix: `trap … ERR` prints the failing line, and the
+login retries 3 times.
+
+```
+$ GATEWAY_URL=http://localhost/api chaos/kill-buyer-mid-negotiation.sh 1500 8     (times UTC+1)
+12:10:41.066 buyer pod before: buyer-agent-f85964fdc-6r22j
+12:10:45.270 intent int-d4267d044899 approved
+12:11:16.164 a session has 2 messages: killing the buyer (SIGKILL)
+12:12:14.480 new buyer pod buyer-agent-f85964fdc-bb9wd Ready, outage 55.63 s
+balance before: 5000.000 TND
+--- neg-d4267d044899-medina: Lenovo IdeaPad 5 (list 1100.000)
+  r1 buyer:u42 OFFER 825       r1 seller:medina COUNTER 1080
+  r2 buyer:u42 OFFER 893       r2 seller:medina COUNTER 1050
+  => FAILED  buyer turn timed out
+--- neg-d4267d044899-premium: Dell XPS 13 (refurbished) (list 1750.000)
+  r1 buyer:u42 OFFER 1312      r1 seller:premium COUNTER 1740
+  r2 buyer:u42 OFFER 1359      r2 seller:premium COUNTER 1720
+  => FAILED  buyer turn timed out
+intent: NO_DEAL {"escrowId":null,"reason":"no seller agreed within the mandate"}
+balance after: 5000.000 TND
+
+new pod, buyer-agent log:
+11:12:13.678 durabletask-worker INFO: int-d4267d044899: Orchestrator yielded with 3 task(s) and 0 event(s) outstanding.
+             POST /v1.0/publish/pubsub/intent.updated 204
+11:12:13.953 durabletask-worker INFO: int-d4267d044899: Orchestration completed with status: COMPLETED
+PodChaos: {"operation":"Apply","timestamp":"2026-12-19T11:11:20Z","type":"Succeeded"}
+```
+
+Where the 55.6 s went (pod events and conditions, UTC):
+
+| Time | Event | Since the kill |
+|---|---|---|
+| 11:11:20 | PodChaos applied, old pod killed | 0 s |
+| 11:11:23 | ReplicaSet creates the new pod | 3 s |
+| 11:11:30 | pod sandbox + network ready | 10 s |
+| 11:11:31–32 | `app` and `daprd` containers started | 12 s |
+| 11:11:40–55 | readiness fails: daprd not up, then app port closed, then `/health` 500 (app waits for its sidecar) | 20–35 s |
+| **~11:11:50** | **both sessions: `buyer turn timed out` (30 s, BR-8)** | **~30 s** |
+| 11:12:13.7 | workflow replayed in the new pod, learns that both sessions FAILED (redelivered `negotiation.failed` events or its 15 s poll), records `NO_DEAL` | 53 s |
+| 11:12:14 | pod Ready | 54 s |
+
+Evidence (Grafana, times UTC+1):
+- [step14-exp1-negotiation-calls.png](evidence/m5/step14-exp1-negotiation-calls.png): *Calls per second*, only the
+  negotiation-service series. Calls to buyer-agent (green) and seller-medina (blue) start at 12:11, then fall to
+  0 after the kill (12:11:20) and **never come back**: the sessions were closed, not paused.
+- [step14-exp1-all-calls.png](evidence/m5/step14-exp1-all-calls.png): the same panel, every caller → callee. The
+  gateway → buyer-agent peak is `smoke.sh` polling the intent every second.
+- The *Error responses (5xx)* panel stays empty: a killed pod refuses the connection, it never answers 5xx. Failed
+  calls to a dead pod do not appear as HTTP errors.
+
+Reading the result:
+- **The workflow survived** (TR-7 ✅): the new pod loaded the same instance `int-d4267d044899`, replayed its history,
+  picked up the two session results and ended it cleanly (`COMPLETED`, intent `NO_DEAL`, `intent.updated` published).
+- **The purchase did not** (❌): both live negotiations were lost. The buyer was gone for 55.6 s, nearly twice
+  BR-8's 30 s turn time. Each turn the actor tried in that window failed with `Unavailable` and was retried every
+  3 s until the deadline, then the session was closed as `FAILED`.
+- **No harm done**: no escrow, balance 5000 → 5000, no stock used. Failing closed is the safe direction.
+- **Why it takes so long**: one replica (`maxSurge: 0`, nothing takes over), ~10 s to create the sandbox, ~40 s for
+  Python + dapr-agents + the sidecar to be ready, and readiness checked every 10 s.
+
+**Finding**: durability (TR-7) is not availability. A durable workflow guarantees the purchase *ends correctly*, but
+the buyer is also a live party in a timed protocol: with a single replica, any crash longer than one turn time loses
+all its negotiations.

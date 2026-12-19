@@ -107,6 +107,7 @@ services:
   buyer-agent:
     image: buyer-agent
     size: agent
+    replicas: 2                  # step 14.2: with 1 pod a crash (55 s restart) outlived BR-8's 30 s turn time
   escrow-service:
     image: escrow-service
     config:
