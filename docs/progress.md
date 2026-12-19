@@ -3527,3 +3527,33 @@ Two findings for the design:
 **What it proves:** the saga's undo path works under a real outage: money that had already moved went back to the
 buyer exactly once, the stock was untouched, and the system healed itself when catalog returned. It also showed
 where the design can improve: the refund should not wait for the catalog.
+
+
+**Step 14 results**
+
+| # | Experiment (fault) | Question | Answer | Section |
+|---|---|---|---|---|
+| 1 | kill buyer-agent mid-negotiation (PodChaos, SIGKILL) | does the purchase survive? | ❌ with 1 replica (55 s restart > 30 s turn timeout → NO_DEAL) → **fixed** with 2 replicas (ADR 0007) → ✅ every turn answered, deal + escrow COMPLETED | 14.2, 14.2b |
+| 2 | kill escrow between "money locked" and "escrow heard it" (NetworkChaos 3 s + PodChaos) | is the buyer charged twice? | ✅ lock replayed by the workflow, no new transfer; charged once, saga COMPLETED | 14.3 |
+| 3 | wallet answers escrow 6 s late (NetworkChaos delay) | do timeout, retry and breaker fire? | ✅ timeout → retry → open → half-open → open; the lock had happened anyway and compensation refunded it once | 14.4 |
+| 4 | catalog unreachable for escrow after the lock (NetworkChaos loss 100 %) | is the buyer refunded? | ✅ RESERVE failed, compensation released + refunded once, stock untouched, breaker closed after recovery | 14.5 |
+
+| Check | Result |
+|---|---|
+| Chaos Mesh installed by Argo CD, stays Synced, no restart loop | ✅ after 2 fixes for upstream chart traps (`genCA` certs, `rollme` annotation): `ignoreDifferences` + `RespectIgnoreDifferences` |
+| Every experiment repeatable with one command | ✅ `chaos/<name>.yaml` + `chaos/<name>.sh` (fault, `smoke.sh` purchase, evidence printout); never synced by Argo CD |
+| Money exactly-once under every fault (BR-13, TR-5) | ✅ ledger: 1 lock + 1 release *or* 1 refund per escrow in all 4 runs, whatever the number of requests (up to 7) |
+| Durable workflows resume after SIGKILL (TR-7) | ✅ buyer workflow moved to the surviving replica; escrow saga replayed on the new pod |
+| Step 10 resiliency policy seen working under real faults | ✅ timeouts, retries, breakers open / half-open / closed, in the sidecar logs and in Grafana |
+| Weaknesses found | 3: single buyer replica (**fixed**, ADR 0007); refund waits behind the catalog release (4 min 48 s, refund-first **proposed**); breakers keyed per path with IDs (noted) |
+| Tool limits found | HTTPChaos cannot see Dapr traffic (sidecar → app is loopback); NetworkChaos targets the IPs of the moment (a restarted pod escapes it); 15 s Prometheus scrapes miss 10 s breaker windows (sidecar logs are the exact source) |
+| Extra resources | Chaos Mesh controller ~18 MB + daemon, no dashboard / DNS server; 2nd buyer-agent replica ~0.26 GB. Disk 83 %, no new image built in step 14 |
+
+What step 14 proves: the safety nets of steps 10 to 13 were watched catching real failures instead of being trusted
+on paper. Four faults were aimed at the two things that matter most, a conversation in progress and the buyer's
+money, and each was timed precisely (the ledger told the scripts when to strike). The money moved exactly once
+in every run: by replay (experiment 2), by compensation after a failure the caller misread (3), and by compensation
+after a step had succeeded (4). Chaos was also useful for what it broke: experiment 1 failed on the first try and
+led to a design change (2 buyer replicas, ADR 0007), and experiment 4 showed that the refund should not depend on
+the catalog. Each failure became either a fix or a documented proposal, which is the point of doing chaos
+engineering before a demo rather than during one.
