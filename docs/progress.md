@@ -3075,3 +3075,108 @@ Reading the result:
 **Finding**: durability (TR-7) is not availability. A durable workflow guarantees the purchase *ends correctly*, but
 the buyer is also a live party in a timed protocol: with a single replica, any crash longer than one turn time loses
 all its negotiations.
+
+
+### 14.2b The fix: two buyer replicas, then the same experiment again (Claude, at the student's request)
+
+**What 14.2b is about.** Experiment 1 showed that the workflow survives a crash but the negotiations do not: with one
+buyer pod, a 55 s restart is longer than BR-8's 30 s turn time. Three fixes were possible: raise the turn time to
+~90 s (changes BR-8, and a really silent agent then takes 3× longer to lose), pause the turn clock while an agent is
+unreachable (engine code, and a crash and a silent agent look the same), or **remove the single point of failure**.
+The third is what production systems do, and Dapr already supports it: service invocation sends each turn to a live
+replica, and the placement service moves a dead pod's workflow actors to a surviving pod. It costs one more pod
+(~260 MB app + sidecar; 4.7 Gi was free) and no code.
+
+| File | Change |
+|---|---|
+| `deploy/helm/agentbazaar/templates/services.yaml` | `replicas: {{ $svc.replicas \| default 1 }}` (was a fixed 1; autoscaled sellers still get none) |
+| `deploy/helm/agentbazaar/values.yaml` | `buyer-agent.replicas: 2` |
+| `chaos/kill-buyer-mid-negotiation.sh` | with several replicas, aims at the pod whose log shows this intent's orchestrator (`fieldSelectors: metadata.name`), otherwise any buyer pod; prints the pod that was killed |
+
+```
+$ helm template … | grep -A12 "kind: Deployment"     → buyer-agent replicas: 2, every other Deployment unchanged
+$ git push   7281494  M5 step 14.2: … buyer-agent 2 replicas; CI ignores scripts/ and chaos/ [skip ci]
+$ gh run list                         → no run for 7281494
+$ kubectl get pods -l app=buyer-agent → 2/2 Running ×2, 78 s after the push (Argo CD refresh)
+```
+
+The same experiment (times UTC+1):
+```
+$ GATEWAY_URL=http://localhost/api chaos/kill-buyer-mid-negotiation.sh 1500 8
+12:20:13.924 buyer pods before: buyer-agent-68868868d5-dvj5l buyer-agent-68868868d5-qmg9h
+12:20:15.022 intent int-972b3038add6 approved
+12:20:36.731 a session has 2 messages: killing one buyer pod (SIGKILL)
+             PodChaos record: agentbazaar/buyer-agent-68868868d5-dvj5l  Apply Succeeded 11:20:38Z
+12:21:11.950 new buyer pod buyer-agent-68868868d5-4wnz6 Ready after 33.67 s
+balance before: 5000.000 TND
+--- neg-972b3038add6-medina: Lenovo IdeaPad 5 (list 1100.000)
+  r1 buyer OFFER 825   seller COUNTER 1080     r2 buyer OFFER 893   seller COUNTER 1050
+  r3 buyer OFFER 948   seller COUNTER 1020     r4 buyer OFFER 1003  seller ACCEPT 1003
+  => AGREED 1003
+--- neg-972b3038add6-premium: Dell XPS 13 (refurbished) (list 1750.000)
+  r1 … r6 buyer OFFER 1490   seller COUNTER 1650   r6 buyer REJECT
+  => FAILED  rejected by buyer          ← a business outcome (above the mandate), not a timeout
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"},"escrowId":"esc-829cc3ac7d714094b1a36c05475266e0"}
+escrow: {"status":"COMPLETED","done":["VERIFY","LOCK","RESERVE","SHIP","RELEASE"]}
+balance after: 3997.000 TND
+```
+
+Where the workflow ran (logs of the two surviving pods):
+```
+qmg9h  11:20:14.684  Starting new 'intent_workflow' instance with ID = 'int-972b3038add6'   ← received intent.created
+qmg9h  11:20:56.523  Raising event 'session-ended-…-medina'                               ← negotiation.agreed
+qmg9h  11:21:43.697  int-972b3038add6: Orchestrator yielded with 3 task(s) …            ← first orchestrator line here
+qmg9h  11:21:48.452  int-972b3038add6: Orchestration completed with status: COMPLETED
+4wnz6  (nothing for this intent)
+```
+`qmg9h` started the instance, but the orchestrator ran elsewhere until the kill: no orchestrator line on `qmg9h`
+before 11:21:43, none on the new pod. So it ran on the killed pod `dvj5l` and was **moved to `qmg9h` by Dapr**.
+(The script's aim-at-the-owner check did not find the line on `dvj5l` before the kill and fell back to "one buyer pod",
+which happened to be the owner. Its logs are gone with the pod, so this is read from the survivors.)
+
+Every buyer turn during the experiment (negotiation-service log, `POST /invoke/buyer-agent/method/turn`):
+```
+12:20:24.6 200   12:20:24.8 200   12:20:35.6 200   12:20:35.7 200
+12:20:38.8 200   12:20:39.0 200      ← 0.8 s after the kill: served by the surviving pod
+12:20:50.3 200   12:20:51.2 200   12:20:56.5 medina AGREED
+12:21:12.5 200   12:21:29.6 200   12:21:43.4 200   12:21:43.6 premium ended (buyer REJECT)
+negotiation-service daprd: no error, retry or "unavailable" line for buyer-agent
+```
+
+Evidence (Grafana, times UTC+1):
+- [step14-exp1b-negotiation-calls.png](evidence/m5/step14-exp1b-negotiation-calls.png): *Calls per second*, only
+  the negotiation-service series. Calls to buyer-agent (red) and to both sellers **keep going through the kill
+  (12:20:38)** and stop only when the negotiations end (12:22). Compare with
+  [step14-exp1-negotiation-calls.png](evidence/m5/step14-exp1-negotiation-calls.png), where they stopped for good.
+- [step14-exp1b-escrow-completed.png](evidence/m5/step14-exp1b-escrow-completed.png): *Escrows completed* = 1 in the
+  experiment window: the purchase went all the way through the saga.
+
+**Before / after** (same PodChaos, same moment, same mandate):
+
+| | 1 replica (14.2) | **2 replicas (14.2b)** |
+|---|---|---|
+| buyer turns failed during the kill | all, for 55.6 s | **0** (next turn 0.8 s after the kill, 200) |
+| negotiations lost to BR-8 (`buyer turn timed out`) | 2 of 2 | **0** |
+| workflow | replayed in the replacement pod after 53 s | **moved to the surviving pod** (Dapr placement) |
+| intent | NO_DEAL | **DECIDED, medina 1003 TND** |
+| escrow | none | **COMPLETED**, balance 5000 → 3997 (charged once) |
+| replacement pod Ready | 54 s | 34 s (no longer on the critical path) |
+| cost | — | +1 pod (~260 MB) |
+
+**Results of experiment 1**
+
+| Check | Result |
+|---|---|
+| Workflow survives SIGKILL of its pod (TR-7) | ✅ both runs: replayed (1 replica) or moved (2 replicas), ended `COMPLETED` |
+| Purchase survives, 1 replica | ❌ restart 55.6 s > turn time 30 s: both negotiations `buyer turn timed out`, NO_DEAL, no money moved |
+| Purchase survives, 2 replicas | ✅ 0 failed turns, deal at 1003, escrow COMPLETED, charged once |
+| Fails closed | ✅ the failed run moved no money and used no stock |
+
+**What it proves:** a durable workflow guarantees that a purchase *ends correctly* after a crash, but not that it
+*succeeds*: an agent that is a live party in a timed protocol also needs availability. With a second replica, Dapr
+routes the next turn and moves the workflow to the surviving pod, and the crash becomes invisible to the purchase. The
+chaos experiment found the weak spot; the fix was a single chart value, checked by running the same experiment again.
+Same pattern for later: any other single-replica service that sits on a timed path (negotiation-service, the sellers)
+can be tested the same way.
+
+Note: the deal used medina's last Lenovo IdeaPad 5 (stock now 0). Catalog must be restocked before the M6 demo.

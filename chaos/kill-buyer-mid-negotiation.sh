@@ -55,6 +55,8 @@ else
   kubectl apply -f chaos/kill-buyer-mid-negotiation.yaml >/dev/null
 fi
 KILLED=$(date +%s.%N)
+sleep 1
+echo "$(ts) killed: $(kubectl get podchaos -n $NS kill-buyer-mid-negotiation -o jsonpath='{.status.experiment.containerRecords[*].id}')"
 
 NEW_POD=""
 until [ -n "$NEW_POD" ]; do           # the ReplicaSet creates a replacement with a new name
@@ -62,7 +64,7 @@ until [ -n "$NEW_POD" ]; do           # the ReplicaSet creates a replacement wit
   NEW_POD=$(kubectl get pod -n $NS -l app=buyer-agent -o name | sed 's|pod/||' | grep -vxF "$OLD_PODS" || true)
 done
 kubectl wait pod -n $NS "$NEW_POD" --for=condition=Ready --timeout=180s >/dev/null
-echo "$(ts) new buyer pod $NEW_POD Ready, outage $(echo "$(date +%s.%N) - $KILLED" | bc | cut -c1-5) s"
+echo "$(ts) new buyer pod $NEW_POD Ready after $(echo "$(date +%s.%N) - $KILLED" | bc | cut -c1-5) s"
 
 wait $SMOKE && RC=0 || RC=$?
 echo "----- smoke.sh (exit $RC) -----"
