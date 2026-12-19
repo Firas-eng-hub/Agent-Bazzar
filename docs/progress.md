@@ -3689,3 +3689,69 @@ $ uv run pytest -q   (libs/common · buyer-agent · seller-agent)
 $ uv run ruff check . && uv run ruff format --check .
 All checks passed! · 202 files already formatted
 ```
+
+### 15.3 After the fix: the panels match the counters (Claude, at the student's request)
+
+The student pushed the fix (483d4a7, after a `git pull --rebase`: CI's tag-bump commit `a78d9a0` was on `main`).
+CI green, deploy tag `sha-483d4a7`, Argo CD Synced / Healthy, all 11 deployments rolled. Disk: 83 %.
+
+Each new agent pod now exports its counters at 0 before its first LLM call:
+```
+$ kubectl exec deploy/seller-medina -c app -- python -c '…urlopen("http://127.0.0.1:8000/metrics")…' | grep agentbazaar
+agentbazaar_llm_tokens_total{kind="prompt"} 0.0
+agentbazaar_llm_tokens_total{kind="completion"} 0.0
+agentbazaar_llm_tokens_total{kind="reasoning"} 0.0
+$ curl …/api/v1/query?query=agentbazaar_llm_tokens_total     → 15 series (5 pods × 3 kinds), all 0
+```
+
+One purchase on the fresh pods (15:48:48 → 15:51:14 UTC):
+```
+$ GATEWAY_URL=http://localhost/api scripts/smoke.sh 1500 8
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"}} · escrow COMPLETED · balance 2994 → 1991
+```
+
+The panels' queries (range 250 s) against the raw counters:
+
+| Value | Raw counters (`sum`, exact) | Dashboard panel | Before the fix (15.2) |
+|---|---|---|---|
+| LLM cost (USD) | 0.0007122 | **0.000722** (`increase`, +1.4 % extrapolation) | 0.0016 for a real 0.00223 (−28 %) |
+| prompt / completion / reasoning tokens | 2152 / 1836 / 1568 | 2217 / 1887 / 1611 | about 4 K each for 5.6 / 6.0 / 5.3 K |
+| cost per finished intent | 0.0007122 / 1 intent | **0.0007122** (exact, `max_over_time`) | $∞ |
+| reasoning share | 1568 / 1836 = 85 % | **85 %** | 88 % |
+
+![LLM usage and cost row, one purchase](evidence/m5/step15-llm-cost-row.png)
+*The "LLM usage and cost" row for one purchase. Cost and cost per intent at Groq's list price, tokens by kind,
+85 % of the output tokens spent on reasoning; the buyer agent (green) uses the most tokens because it takes part in
+all 3 negotiations. The cost-per-hour lines stay flat after the burst because the rate is computed over 5 min.*
+
+| Agent | prompt | completion | reasoning | cost (USD) |
+|---|---|---|---|---|
+| buyer-agent (2 pods) | 1303 | 1106 | 948 | 0.000430 |
+| seller-medina | 285 | 288 | 253 | 0.000108 |
+| seller-premium | 288 | 251 | 214 | 0.000097 |
+| seller-techzone | 276 | 191 | 153 | 0.000078 |
+
+Why this purchase cost 3× less than the one in 15.2 (0.00071 vs 0.00223 USD): the same 3 negotiations, but
+**most LLM calls were refused by Groq's free tier** this time (`dapr_component_conversation_count{success="false"}`
+≈ 58 in the window), and the agents used their template text (TR-9). A refused call reports no usage and costs
+nothing. So the metered cost is the cost of the calls that actually produced text, and it varies with the
+rate limiting, as a real bill would.
+
+**Step 15 results**
+
+| Check | Result |
+|---|---|
+| Token counts of every LLM call, per agent and pod | ✅ `agentbazaar_llm_tokens_total{kind}`, 5 targets up in job `agent-apps` |
+| Reasoning tokens visible | ✅ 85–87 % of output tokens; ~70 % of the cost |
+| Cost at list price, price as configuration | ✅ recording rule `agentbazaar_llm_cost_usd_total`, price in `values.yaml` (no image to change it) |
+| Dashboard matches the counters | ✅ after 15.2's fix: cost +1.4 % (extrapolation), cost per intent exact |
+| Metering cannot break an agent | ✅ `record_usage` never raises (test); 2 purchases completed with it |
+| Cost of one purchase | 0.0007–0.0022 USD (0.07–0.2 US cent) at list price, depending on how many calls the free tier accepted |
+| New images / disk | 2 rollouts (all 9 images rebuilt each time); disk 82 → 83 % |
+
+What step 15 proves: the agents' LLM spending is now measured like any other resource, per agent and per
+purchase, from the provider's own token counts, and shown next to the purchases it paid for (demo step 6). It also
+showed something we did not know: most of what we would pay goes to the model's hidden reasoning, for agents whose
+text is decoration (prices are decided in code). A non-reasoning model, or a lower reasoning effort, is the obvious
+next saving. And it taught a Prometheus lesson worth keeping: a labelled counter must exist at 0 before its first
+event, or `increase()` silently undercounts.
