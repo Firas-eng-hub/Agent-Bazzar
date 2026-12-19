@@ -1,0 +1,27 @@
+# Chaos experiment 4 (M5 step 14.5): escrow-service cannot reach catalog-service right after the money is locked.
+# Every packet catalog-service sends to the escrow pods is dropped (loss 100 %): requests still arrive, no answer
+# ever comes back, so the saga's RESERVE step (the step after LOCK) fails after its timeouts / retries / 5 attempts
+# and the compensation has to give the money back. The buyer and seller agents still reach catalog normally.
+# (Planned as an HTTPChaos abort on POST /internal/reservations; HTTPChaos cannot see that request, see 14.5.)
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: catalog-unreachable-for-escrow
+  namespace: agentbazaar
+spec:
+  action: loss
+  mode: all
+  selector:
+    namespaces: [agentbazaar]
+    labelSelectors:
+      app: catalog-service
+  direction: to
+  target:
+    mode: all
+    selector:
+      namespaces: [agentbazaar]
+      labelSelectors:
+        app: escrow-service
+  loss:
+    loss: "100"
+  duration: 10m                  # safety net: the runner deletes it as soon as compensation starts

@@ -3406,3 +3406,124 @@ Reading the result:
 retry and then stop hammering the sick service, exactly as configured. And when the slowness outlasts the retries,
 the saga's compensation returns the money even though escrow never learned that the lock had succeeded, because
 every wallet step is idempotent and compensation refunds unconditionally.
+
+
+### 14.5 Experiment 4: catalog unreachable right after the money is locked (Claude, at the student's request)
+
+**What 14.5 is about.** Experiment 3 showed a refund because the *lock* failed. The harder case for a saga is a
+failure *after* a step succeeded: the buyer's money is already locked in escrow, and the next step (RESERVE, the
+laptop in the catalog) cannot be done. A saga has no database transaction to roll back; it must run compensating
+steps (release the reservation, refund the money) itself. This experiment makes catalog-service unreachable for
+escrow-service only, during a real purchase, and checks that the money comes back exactly once.
+
+**The planned fault did not work: HTTPChaos cannot see the reserve request.** The plan was an HTTPChaos `abort` on
+`POST /internal/reservations` (catalog port 8000). Tested before the experiment, from the escrow pod through Dapr:
+
+```
+before HTTPChaos:  POST …/invoke/catalog-service/method/internal/reservations {}  ->  422 (missing escrowId, listingId)
+HTTPChaos applied, condition AllInjected
+after HTTPChaos:   same request                                                ->  422, same answer
+```
+HTTPChaos intercepts traffic that *enters* the pod on that port. With Dapr, the request enters the catalog pod on the
+sidecar's port (50002, gRPC) and the sidecar calls the app on **127.0.0.1:8000**, inside the pod, which the proxy
+never sees. The same holds for every service-to-service call in AgentBazaar, so HTTPChaos is not usable here. The
+HTTPChaos was deleted and the fault moved one layer down, to the network, as in experiments 2 and 3.
+
+| File | What |
+|---|---|
+| `chaos/catalog-unreachable-for-escrow.yaml` | NetworkChaos `loss 100%` on the packets **catalog-service sends to escrow-service** (`direction: to` + `target`). The buyer and seller agents still reach catalog |
+| `chaos/catalog-unreachable-for-escrow.sh` | applies the fault, buys with `smoke.sh`, removes the fault when catalog receives the compensation's release request (or after `MAX_SECONDS`), follows the saga; prints the ledger, the reservation, the stock, the escrow sidecar's breaker lines |
+
+```
+$ GATEWAY_URL=http://localhost/api chaos/catalog-unreachable-for-escrow.sh               (times UTC+1)
+15:23:32.868 stock before: md-840g8=2 md-ideapad5=3 pr-mba-m1=2 pr-xps13=1 tz-lat5420=2 tz-t14=3
+15:23:36.169 catalog -> escrow packets dropped (100 %)
+15:25:17.943 saga esc-fb5c7345932c4bdb99a7a88db6f5f9ef started
+15:28:44.563 reservation release requested after 207 s (compensation running): catalog reachable again
+15:30:07.786 escrow ended after 290 s: {"status":"REFUNDED","done":["VERIFY","LOCK"],"failedStep":"RESERVE","reason":"escrow_reserve kept failing"}
+balance before: 3997.000 TND
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"},"escrowId":"esc-fb5c7345932c4bdb99a7a88db6f5f9ef"}
+balance now: 3997.000 TND
+----- wallet ledger for esc-fb5c… -----
+esc-fb5c…:lock   | user:u42         | -1003.000 | 14:25:19.335
+esc-fb5c…:lock   | escrow:esc-fb5c… |  1003.000 | 14:25:19.335
+esc-fb5c…:refund | escrow:esc-fb5c… | -1003.000 | 14:30:07.360
+esc-fb5c…:refund | user:u42         |  1003.000 | 14:30:07.360
+----- catalog: reservation of esc-fb5c…, stock -----
+(no reservation row)
+stock after: md-840g8=2 md-ideapad5=3 pr-mba-m1=2 pr-xps13=1 tz-lat5420=2 tz-t14=3
+----- escrow sidecar (daprd), UTC -----
+14:25:14.48 starting new 'escrow_workflow' instance
+14:25:17.13 Circuit breaker "wallet-service:escrow/lock" changed state from open to half-open    <- left open by experiment 3
+14:25:19.36 Circuit breaker "wallet-service:escrow/lock" changed state from half-open to closed  <- test call OK: closed
+14:25:21.82 Error processing operation endpoint[catalog-service:internal/reservations]. Retrying in 622ms
+14:25:24.19 Circuit breaker "catalog-service:internal/reservations" changed state from closed to open
+14:25:39.72 … open to half-open, half-open to open
+14:25:40.46 Error processing operation endpoint[catalog-service:internal/reservations/EID/release]. Retrying in 749ms
+14:25:47.64 Circuit breaker "catalog-service:internal/reservations/EID/release" changed state from closed to open
+14:26:00 / 14:26:17 / 14:26:52 / 14:27:55 / 14:28:58   … open to half-open, half-open to open   (5 failed test calls)
+14:30:01.19 … open to half-open
+14:30:03.47 Circuit breaker "catalog-service:internal/reservations/EID/release" changed state from half-open to closed
+14:30:07.83 'escrow_workflow' completed with a COMPLETED status
+----- catalog-service: reservation requests that reached the app -----
+15:30:03.468 "POST /internal/reservations/esc-fb5c…/release HTTP/1.1" 200 OK
+```
+
+Timeline (UTC):
+
+| Time | Event |
+|---|---|
+| 14:25:14.5 | saga starts; VERIFY passes |
+| 14:25:19.3 | **LOCK succeeds**: 1003 TND moved from u42 to the escrow account. (The lock breaker that experiment 3 left open lets this test call through and **closes**: the end of experiment 3's story) |
+| 14:25:21.8 | RESERVE fails and is retried. No 5 s waits this time: with every answer dropped, the connection to catalog breaks and calls fail at once |
+| 14:25:24.2 | **breaker `catalog-service:internal/reservations` opens** |
+| 14:25:39.7 | the half-open test fails; RESERVE has used its 5 workflow attempts: `escrow_reserve kept failing` → **compensation** |
+| 14:25:40.5 → 14:29:00 | compensation step 1, release the reservation: fails; its own breaker opens; the compensation retry policy (12 attempts, back-off up to 1 min) keeps trying, 5 failed test calls |
+| 14:28:44 | fault removed (by the 120-turn fallback: no request reached catalog during the fault, so the "release arrived" trigger never fired) |
+| 14:30:03.5 | the next test call reaches catalog: release answers 200 (nothing was reserved: no-op). Breaker **closed** |
+| 14:30:07.4 | compensation step 2: **refund**, 1003 TND back to u42. Saga **REFUNDED** |
+
+Grafana (platform dashboard, 15:24:30–15:31 local):
+
+![Open circuit breakers, escrow → catalog only](evidence/m5/step14-exp4-breaker.png)
+*Open circuit breakers, filtered to escrow-service → catalog-service: open from the first failed reserve, then
+continuously while the release is retried, closed again after 15:30.*
+
+![Resiliency activations](evidence/m5/step14-exp4-resiliency-activations.png)
+*Resiliency activations: escrow-service → catalog-service **retry** (orange) and **circuitbreaker** (yellow) from
+15:26. No catalog **timeout** line: the calls failed fast, they did not hang.*
+
+Reading the result:
+- **The saga compensated a step that had succeeded.** The money had been locked; RESERVE could not be done; the
+  saga released (a no-op, nothing was reserved) and refunded. Ledger: 1 lock + 1 refund, balance unchanged 3997;
+  stock unchanged; no reservation left behind.
+- **Compensation does not give up.** It kept trying the release for 4.5 min through an open breaker and finished on
+  its own once catalog was back, with nobody repairing anything.
+- **The breaker closes after a good test call**, seen twice: the lock breaker from experiment 3 (14:25:19) and the
+  release breaker here (14:30:03).
+
+Two findings for the design:
+- **The refund waits for the catalog.** `compensate()` in `services/escrow-service/app/workflows/escrow.py` runs
+  *unreserve, then refund*. Here the buyer's 1003 TND stayed locked for **4 min 48 s**, of which 1 min 20 s was after
+  catalog was already back (the compensation back-off). The money depends on a service that has nothing to do with
+  it. Possible fix: refund first, then release the stock (a unit reserved too long is less harmful than a buyer's
+  blocked money), or run both in parallel. Not changed yet: a code change, to discuss.
+- **Dapr keys a circuit breaker by the full method path**, IDs included: `…/reservations/esc-fb5c…/release` is a
+  breaker for *this escrow only*. For calls with an ID in the path (release, confirm), each escrow starts with a fresh
+  breaker, so a catalog outage is not "learned" across escrows (each pays its own 6 failures before failing fast),
+  and the sidecar keeps one breaker per escrow id. Fine at our volume; worth knowing.
+
+**Results of experiment 4**
+
+| Check | Result |
+|---|---|
+| HTTPChaos on a Dapr app port | ❌ not intercepted (sidecar → app is loopback); replaced by NetworkChaos |
+| Failure after a successful LOCK triggers compensation | ✅ `failedStep: RESERVE`, `done: [VERIFY, LOCK]` |
+| Money returned exactly once | ✅ 1 lock + 1 refund transfer, balance 3997 → 3997 |
+| No stock lost, no reservation left | ✅ stock identical before/after, no reservation row |
+| Compensation survives the outage | ✅ retried 4.5 min through an open breaker, finished alone |
+| Breaker closes after recovery | ✅ `half-open to closed` at 14:30:03 (and the lock breaker at 14:25:19) |
+
+**What it proves:** the saga's undo path works under a real outage: money that had already moved went back to the
+buyer exactly once, the stock was untouched, and the system healed itself when catalog returned. It also showed
+where the design can improve: the refund should not wait for the catalog.
