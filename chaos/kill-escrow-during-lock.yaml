@@ -1,0 +1,17 @@
+# Chaos experiment 2, part 2 (M5 step 14.3): kill escrow-service while it is locking the buyer's money.
+# Question: the escrow saga is a durable workflow and every step is idempotent by escrowId (TR-5). After the crash,
+# does the saga resume, and is the buyer charged exactly once?
+# Applied by chaos/kill-escrow-during-lock.sh when the wallet's lock transfer appears in the ledger.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: kill-escrow-during-lock
+  namespace: agentbazaar
+spec:
+  action: pod-kill
+  mode: one
+  gracePeriod: 0
+  selector:
+    namespaces: [agentbazaar]
+    labelSelectors:
+      app: escrow-service

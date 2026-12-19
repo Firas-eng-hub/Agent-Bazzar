@@ -1,0 +1,26 @@
+# Chaos experiment 2, part 1 (M5 step 14.3): slow down the wallet's answers to escrow-service only.
+# 3 s on the packets wallet-service sends to escrow-service pods (tc netem in the wallet pod, filtered by target IP).
+# Below the 5 s resiliency timeout, so nothing fails: it only holds the window "the wallet has locked the money,
+# escrow has not seen the answer yet" open long enough to kill escrow inside it. Probes and other callers unaffected.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: escrow-lock-slow-answer
+  namespace: agentbazaar
+spec:
+  action: delay
+  mode: all
+  selector:
+    namespaces: [agentbazaar]
+    labelSelectors:
+      app: wallet-service
+  direction: to
+  target:
+    mode: all
+    selector:
+      namespaces: [agentbazaar]
+      labelSelectors:
+        app: escrow-service
+  delay:
+    latency: 3s
+  duration: 5m                   # safety net: the runner deletes it as soon as the experiment ends

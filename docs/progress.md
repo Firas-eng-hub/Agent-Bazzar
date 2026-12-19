@@ -3180,3 +3180,114 @@ Same pattern for later: any other single-replica service that sits on a timed pa
 can be tested the same way.
 
 Note: the deal used medina's last Lenovo IdeaPad 5 (stock now 0). Catalog must be restocked before the M6 demo.
+
+
+### 14.3 Experiment 2: kill escrow while it locks the buyer's money (Claude, at the student's request)
+
+**What 14.3 is about.** Experiment 1 was about losing a *conversation*. Experiment 2 is about losing *money*. The
+escrow saga moves the buyer's money in steps (verify → lock → reserve → ship → release), and the riskiest moment is in
+the middle of a step: the wallet has already taken the money, but escrow-service crashes before it hears "done". When
+it comes back, its workflow does not know whether the lock happened, so it runs the lock again. If that second lock
+took the money a second time, the buyer would pay twice. The design says it cannot (TR-5: every escrow step is
+idempotent, keyed by `escrowId`, and the wallet's ledger has one transfer id per step). This experiment hits exactly
+that moment and counts the transfers.
+
+**Demo data first.** The earlier runs had emptied TechZone and Medina's laptops. New script, written by Claude:
+
+| File | What |
+|---|---|
+| `scripts/catalog-restock.sh` | tops every listing back up to its seed stock (`app/adapters/seed.py`), with the catalog service's own code inside its pod (like `wallet-reset.sh`): no SQL by hand, no new image. Only raises stock; skips a listing with a RESERVED unit (an escrow in flight would release it later and count it twice) |
+
+```
+$ scripts/catalog-restock.sh
+tz-t14       0 -> 3        tz-lat5420   0 -> 2        tz-a55   5 (ok)
+md-840g8     0 -> 2        md-ideapad5  0 -> 4        md-xm4   6 (ok)
+pr-mba-m1    2 (ok)        pr-xps13     1 (ok)        pr-qc45  3 (ok)
+$ scripts/wallet-reset.sh
+u42: 3997.000 TND + 1003.000 -> 5000.000 TND
+u7: 2000.000 TND + 0.000 -> 2000.000 TND
+```
+
+**How to hit "the money is locked, escrow has not heard it yet".** A lock takes milliseconds, too short to aim a
+kill at. So two faults are combined:
+
+| File | What |
+|---|---|
+| `chaos/escrow-lock-slow-answer.yaml` | NetworkChaos `delay 3s` on the packets **wallet-service sends to escrow-service only** (`direction: to` + `target`). Under the 5 s resiliency timeout, so nothing fails: it holds the window open. Probes and other callers are not slowed |
+| `chaos/kill-escrow-during-lock.yaml` | PodChaos `pod-kill`, `gracePeriod: 0`, the escrow-service pod |
+| `chaos/kill-escrow-during-lock.sh` | applies the delay, buys with `smoke.sh`, watches the wallet ledger (read-only `psql`) every 0.3 s; **the moment the `esc-…:lock` transfer appears, it kills escrow**; then follows the saga to its end and counts the lock transfers |
+
+```
+$ GATEWAY_URL=http://localhost/api chaos/kill-escrow-during-lock.sh 1500 8         (times UTC+1)
+12:33:03.731 wallet -> escrow answers delayed 3 s; escrow pod: escrow-service-766c65d65f-mnwsm
+12:35:04.027 lock transfer of esc-5b9f6bb6d2ea43358fac715f449ed1a7 is in the ledger, escrow has not seen the answer: SIGKILL escrow
+12:35:23.694 new escrow pod escrow-service-766c65d65f-sj4st Ready after 19.76 s
+12:35:35.637 escrow: {"status":"COMPLETED","done":["VERIFY","LOCK","RESERVE","SHIP","RELEASE"]}
+balance before: 5000.000 TND
+--- neg-825662f65c8f-medina:   Lenovo IdeaPad 5 (list 1100.000)        => AGREED 1003
+--- neg-825662f65c8f-techzone: Dell Latitude 5420 (used) (list 1390.000) => AGREED 1254
+--- neg-825662f65c8f-premium:  Dell XPS 13 (refurbished) (list 1750.000) => FAILED rejected by buyer
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"},"escrowId":"esc-5b9f6bb6d2ea43358fac715f449ed1a7"}
+balance after: 3997.000 TND
+----- wallet ledger for esc-5b9f6bb6d2ea43358fac715f449ed1a7 -----
+esc-5b9f…:lock    | user:u42         | -1003.000 | 11:35:02.379
+esc-5b9f…:lock    | escrow:esc-5b9f… |  1003.000 | 11:35:02.379
+esc-5b9f…:release | escrow:esc-5b9f… | -1003.000 | 11:35:31.038
+esc-5b9f…:release | shop:medina      |  1003.000 | 11:35:31.038
+lock transfers: 1
+----- escrow-service, new pod -----
+12:35:25.907 POST …/invoke/wallet-service/method/escrow/lock 200      ← the lock runs a second time
+12:35:28.468 POST …/invoke/catalog-service/method/internal/reservations 200
+12:35:31.060 POST …/invoke/wallet-service/method/escrow/release 200
+12:35:31.149 POST …/reservations/esc-5b9f…/confirm 200
+11:35:31.467 daprd: 'escrow_workflow' completed with a COMPLETED status
+----- wallet-service -----
+12:35:25.901 "POST /escrow/lock HTTP/1.1" 200 OK                       ← answered, no new ledger row
+12:35:31.054 "POST /escrow/release HTTP/1.1" 200 OK
+```
+
+Timeline (UTC):
+
+| Time | Event |
+|---|---|
+| 11:35:02.379 | the wallet writes the lock transfer (1003 TND from u42 to the escrow account), called by the **old** escrow pod; its answer is held 3 s by the NetworkChaos |
+| 11:35:04.03 | PodChaos: escrow SIGKILLed, **1.65 s after the lock, inside the 3 s window**. The old pod never heard the answer |
+| 11:35:18.9 | new escrow sidecar: `Workflow engine started` |
+| 11:35:23.7 | new escrow pod Ready (19.8 s after the kill, faster than the buyer's 55 s: no dapr-agents to load) |
+| 11:35:25.9 | the workflow replays; LOCK has no recorded result, so **the lock activity runs again** → wallet answers 200, **no new ledger row** |
+| 11:35:28.5 → 31.5 | reserve, ship (2 s timer), release, confirm; saga **COMPLETED** |
+
+Reading the result:
+- **The kill landed in the right place.** Proof: the new pod called `/escrow/lock` again. A workflow re-runs only an
+  activity whose result it never recorded, so the old pod died after the wallet had moved the money but before escrow
+  heard it. This is the exact moment the experiment was looking for.
+- **The buyer was charged once**: one `:lock` transfer and one `:release` transfer in the ledger, balance
+  5000 → 3997 = the deal price. The second lock request was recognized by its transfer id
+  (`esc-…:lock`) and changed nothing.
+- **The saga resumed by itself** and finished all 5 steps; nobody had to repair anything.
+- The seller was paid once (`shop:medina +1003`), and one IdeaPad left the stock (4 → 3).
+
+Two things learned about the tools:
+- **NetworkChaos picks its target IPs when it is injected.** The replayed lock was *not* delayed (wallet answered at
+  25.901, escrow received at 25.907): the new escrow pod has a new IP that the existing `tc` filter does not cover. To
+  slow a target across restarts, delete and re-apply the NetworkChaos.
+- **Grafana cannot show this experiment.** A killed pod's counters die with it, and the new pod made 2 wallet calls in
+  4 minutes, too few for a 1-minute rate panel. The money-level evidence is the ledger, which is why the script prints it.
+
+Not explained: the wallet's access log has no line for the *first* lock request (the one at 11:35:02, proven by its
+ledger rows), only for the replay at 11:35:25.9. The ledger is the source of truth here; the missing log line does
+not change the result.
+
+**Results of experiment 2**
+
+| Check | Result |
+|---|---|
+| Kill inside "money locked, escrow not told" | ✅ 1.65 s after the lock transfer, inside the 3 s window; confirmed by the replayed lock |
+| Saga resumes after SIGKILL (TR-7) | ✅ new pod Ready in 19.8 s, saga COMPLETED 8 s later |
+| No double charge (TR-5) | ✅ 1 lock transfer, 1 release transfer, balance 5000 → 3997 |
+| Second lock request is harmless | ✅ `POST /escrow/lock 200`, no new ledger row |
+| Seller paid once, one unit sold | ✅ `shop:medina +1003`, IdeaPad 4 → 3 |
+
+**What it proves:** the worst moment for a payment system, when money has moved but the caller crashed before
+hearing it, was produced on purpose and timed by the ledger. The durable workflow replayed the step, and the
+idempotency key made the replay harmless. Money moved exactly once, as BR-13/TR-5 require.
