@@ -3291,3 +3291,118 @@ not change the result.
 **What it proves:** the worst moment for a payment system, when money has moved but the caller crashed before
 hearing it, was produced on purpose and timed by the ledger. The durable workflow replayed the step, and the
 idempotency key made the replay harmless. Money moved exactly once, as BR-13/TR-5 require.
+
+
+### 14.4 Experiment 3: the wallet answers too slowly (Claude, at the student's request)
+
+**What 14.4 is about.** Experiments 1 and 2 killed pods. Real outages are often slower and uglier: the service is up,
+but it answers late. Step 10 put three protections in the sidecars for exactly that (resiliency policy `backend`):
+a **5 s timeout** (stop waiting), **3 retries** (try again, the escrow steps are idempotent) and a **circuit breaker**
+(after more than 5 failures in a row, stop calling for 10 s and fail at once, then let 1 test call through). Until now
+these were only configuration. This experiment makes the wallet answer escrow 6 s late, above the timeout, and
+watches every protection fire in turn, then checks the one thing that matters: what happened to the money.
+
+| File | What |
+|---|---|
+| `chaos/wallet-slow-for-escrow.yaml` | NetworkChaos `delay 6s` on the packets **wallet-service sends to escrow-service** (same `direction: to` + `target` as experiment 2, so the gateway and buyer-agent still get fast wallet answers) |
+| `chaos/wallet-slow-for-escrow.sh` | applies the delay, buys with `smoke.sh`, keeps the wallet slow for `SLOW_SECONDS` (60) after the saga starts, removes the delay, follows the saga to its end; prints the ledger, the escrow sidecar's breaker log lines and the wallet's escrow requests |
+
+```
+$ GATEWAY_URL=http://localhost/api chaos/wallet-slow-for-escrow.sh                 (times UTC+1)
+14:53:39.190 wallet -> escrow answers delayed 6 s (resiliency timeout: 5 s); escrow pod: escrow-service-766c65d65f-sj4st
+14:55:22.323 saga esc-55793ae1db0646279dddeea64c81db76 started; the wallet stays slow for 60 s
+14:56:57.191 delay removed after 95 s; escrow so far: {"status":"RUNNING","done":[]}
+14:57:29.394 escrow ended after 127 s: {"status":"REFUNDED","done":["VERIFY"],"failedStep":"LOCK","reason":"escrow_lock kept failing"}
+balance before: 3997.000 TND
+  => AGREED 1003        (medina)
+  => AGREED 1254        (techzone)
+  => FAILED  rejected by buyer   (premium)
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"},"escrowId":"esc-55793ae1db0646279dddeea64c81db76"}
+balance now: 3997.000 TND
+----- wallet ledger for esc-5579… -----
+esc-5579…:lock   | user:u42       | -1003.000 | 13:55:41.037
+esc-5579…:lock   | escrow:esc-5579… |  1003.000 | 13:55:41.037
+esc-5579…:refund | escrow:esc-5579… | -1003.000 | 13:55:56.263
+esc-5579…:refund | user:u42       |  1003.000 | 13:55:56.263
+----- escrow sidecar (daprd) -----
+13:55:25.25 Error processing operation endpoint[wallet-service, wallet-service:escrow/lock]. Retrying in 401ms
+13:55:31.38 Error processing operation endpoint[wallet-service, wallet-service:escrow/lock]. Retrying in 609ms
+13:55:38.52 Circuit breaker "wallet-service:escrow/lock" changed state from closed to open
+13:55:51.08 Circuit breaker "wallet-service:escrow/lock" changed state from open to half-open
+13:55:56.08 Circuit breaker "wallet-service:escrow/lock" changed state from half-open to open
+13:56:01.23 Error processing operation endpoint[wallet-service, wallet-service:escrow/refund]. Retrying in 686ms
+13:56:18.22   (same for refund)   13:56:33.00   13:56:54.48
+13:57:29.43 'escrow_workflow' completed with a COMPLETED status
+----- wallet-service: escrow requests that reached the app -----
+14:55:53.250 "POST /escrow/lock HTTP/1.1" 200 OK
+14:55:56.283 "POST /escrow/refund HTTP/1.1" 200 OK
+14:56:03.923 / 14:56:13.264 / 14:56:31.563 / 14:56:49.523 "POST /escrow/refund HTTP/1.1" 200 OK   (4 more)
+14:57:28.877 "POST /escrow/refund HTTP/1.1" 200 OK          <- the first answer escrow received in time
+```
+(The 60 s became 95 s because each loop turn also asks the gateway for the escrow status. The workflow reports
+COMPLETED: the *workflow* ended normally; the *saga* it ran ended REFUNDED.)
+
+Timeline (UTC):
+
+| Time | Event |
+|---|---|
+| 13:55:17.5 | the escrow saga starts; VERIFY (guardrail, not slowed) passes |
+| 13:55:25 → 31 | lock calls time out after 5 s; **the sidecar retries** (`Retrying in 401ms`, `609ms`) |
+| 13:55:38.5 | **circuit breaker `wallet-service:escrow/lock` opens**: lock calls now fail at once, the wallet is left alone |
+| 13:55:41.0 | the wallet writes the lock transfer: a request that escrow had already given up on still did its work |
+| 13:55:51.1 | 10 s later the breaker goes **half-open** and lets 1 test call through |
+| 13:55:53.3 | the wallet answers that test lock 200 (same `esc-…:lock` id: no new row), but the answer takes 6 s |
+| 13:55:56.1 | the test call times out: breaker **open again**. The workflow has used its 5 attempts of the lock activity (`RetryPolicy`, 1-2-4-8 s): `escrow_lock kept failing` → **compensation** |
+| 13:55:56.3 | the first refund call already writes the refund transfer, 1003 back to u42. Escrow does not hear it (6 s) |
+| 13:56:01 → 54 | refund retried with the compensation policy (12 attempts, back-off up to 1 min). 5 more refund calls reach the wallet, each 200, **no new row** |
+| 13:56:57 | delay removed |
+| 13:57:28.9 | the next refund call is answered in time → saga **REFUNDED**, `escrow.refunded` published, refund e-mail sent |
+
+Grafana (platform dashboard, 14:54–14:59:30 local):
+
+![Open circuit breakers, escrow → wallet only](evidence/m5/step14-exp3-breaker-open.png)
+*Open circuit breakers, filtered to escrow-service → wallet-service (click on the legend). Prometheus scrapes every
+15 s and this breaker was open twice for ~10 s, so only one scrape (14:56:00) caught it. The sidecar log above has
+the exact times. (Without the filter, the panel is full of the sellers' LLM breakers: Groq's free tier was rate-limiting.)*
+
+![Resiliency activations](evidence/m5/step14-exp3-resiliency-activations.png)
+*Resiliency activations in the last 5 min: escrow-service → wallet-service **timeout** (orange, up to ~8.5) and
+**retry** (blue, up to ~7.3) climb from 14:56; **circuitbreaker** (yellow) fires once. Before the experiment, only
+the LLM breakers had fired.*
+
+The "5xx error responses" and "latency p95" panels show nothing for escrow → wallet: a call cut by the timeout never
+gets a response, so it is counted by the resiliency metrics, not by the response metrics.
+
+Reading the result:
+- **Every protection fired, in the documented order**: timeout → retry → breaker open → half-open test → open again.
+  While open, the lock calls failed in microseconds instead of piling up 5 s waits on a sick wallet.
+- **Dapr keeps one breaker per method.** The breaker that opened was `wallet-service:escrow/lock`; the refund calls
+  went through their own and were not blocked by it. Good for us: compensation could still reach the wallet.
+- **The money was safe in the worst case.** The wallet *did* lock the money (13:55:41) while escrow believed every
+  lock had failed. Compensation does not trust that belief: refund is called anyway, is idempotent, and gave the
+  money back exactly once. Ledger: 1 lock + 1 refund transfer, balance 3997 → 3997. No IdeaPad was reserved
+  (RESERVE never ran).
+- **The cost: the deal was lost.** Medina had agreed 1003 TND, but a wallet that is slow for more than ~40 s makes
+  the saga give up and refund. That is the intended trade (the buyer's money is never stuck on a sick service), and
+  the buyer gets a refund e-mail. With a shorter slowness (under ~20 s) the retries alone would have carried the lock
+  through.
+- **Probably explains the missing access-log line of experiment 2.** Here too the wallet logged no line for the lock
+  request(s) that wrote the transfer at 13:55:41, only for the test call. In both experiments the caller hung up
+  before the answer (killed pod / timeout). Our reading: uvicorn writes the access line only when it can send the
+  response, and the request had been cancelled by then. Not verified further; the ledger is the evidence.
+
+**Results of experiment 3**
+
+| Check | Result |
+|---|---|
+| Timeout at 5 s, then retries (step 10 policy) | ✅ `Retrying in 401ms / 609ms` in the escrow sidecar; Grafana timeout + retry activations |
+| Breaker opens after repeated failures | ✅ `closed to open` at 13:55:38.5, fails fast while open |
+| Breaker tests again after 10 s | ✅ `open to half-open` at 13:55:51.1 (12.6 s), test failed → `half-open to open` |
+| Saga does not hang on a slow wallet | ✅ lock abandoned after its 5 attempts, compensation started |
+| No money lost or doubled | ✅ 1 lock + 1 refund transfer (7 lock/refund requests in total); balance unchanged 3997 |
+| Recovers when the wallet is fast again | ✅ first refund after the delay was removed succeeded 32 s later; saga REFUNDED |
+
+**What it proves:** the step 10 resiliency policy is not just YAML: under a slow dependency the sidecars time out,
+retry and then stop hammering the sick service, exactly as configured. And when the slowness outlasts the retries,
+the saga's compensation returns the money even though escrow never learned that the lock had succeeded, because
+every wallet step is idempotent and compensation refunds unconditionally.

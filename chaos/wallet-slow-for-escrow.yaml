@@ -1,0 +1,27 @@
+# Chaos experiment 3 (M5 step 14.4): the wallet answers escrow-service 6 s late.
+# 6 s is above the 5 s resiliency timeout (policies.timeouts.backend), so every escrow -> wallet call
+# times out: Dapr retries it (3x), then after more than 5 failures in a row the circuit breaker opens
+# and calls fail at once for 10 s. Same mechanism as experiment 2 (tc netem in the wallet pod, filtered
+# to the escrow pods' IPs), so the gateway's and buyer-agent's wallet calls stay fast.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: wallet-slow-for-escrow
+  namespace: agentbazaar
+spec:
+  action: delay
+  mode: all
+  selector:
+    namespaces: [agentbazaar]
+    labelSelectors:
+      app: wallet-service
+  direction: to
+  target:
+    mode: all
+    selector:
+      namespaces: [agentbazaar]
+      labelSelectors:
+        app: escrow-service
+  delay:
+    latency: 6s
+  duration: 10m                  # safety net: the runner deletes it after SLOW_SECONDS of saga
