@@ -3808,3 +3808,19 @@ $ curl …/api/v1/query 'sum(max_over_time(dapr_runtime_service_invocation_req_r
 ```
 Chart-only: no CI run, no new image; Argo CD restarts Grafana (dashboards checksum) and Mailpit (its stored
 e-mails are in memory and are lost, harmless for the demo).
+
+Checked after the push (875bd97, Argo CD Synced):
+```
+$ curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/mail      → 302 http://localhost/mail/
+$ curl … http://localhost/mail/ · /mail/api/v1/info · /grafana/api/health · /       → 200 · 200 · 200 · 200
+$ GATEWAY_URL=http://localhost/api scripts/smoke.sh 1500 8
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"}} · escrow COMPLETED · balance 1991 → 988
+$ curl -s http://localhost/mail/api/v1/messages | jq …
+{"total":1,"msgs":[{"Subject":"Deal done: Lenovo IdeaPad 5 for 1003 TND","To":["buyer@agentbazaar.local"]}]}
+```
+![Mailpit under /mail with the receipt](evidence/m6/step16-mail.png)
+![Guardrail row (and the LLM row above it)](evidence/m6/step16-guardrail-row.png)
+*Guardrail row before the injection scene: 0 messages blocked (green), 58 guardrail checks since the guardrail pod
+started. The LLM row shows how few tokens this purchase used: Groq's free tier refused most calls again, and the
+agents used their template text. "Cost per finished intent" (0.00038) is the average over the 2 purchases since the
+agent pods started; "cost" (0.0001) is the time range only.*
