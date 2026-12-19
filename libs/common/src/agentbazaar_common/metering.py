@@ -15,11 +15,16 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 
 log = logging.getLogger(__name__)
 
+KINDS = ("prompt", "completion", "reasoning")
 LLM_TOKENS = Counter(
     "agentbazaar_llm_tokens",
     "LLM tokens used by this agent. kind: prompt | completion | reasoning (part of completion)",
-    ["model", "kind"],
+    ["kind"],  # no model label: the model is only known after the first answer (see below)
 )
+for _kind in KINDS:
+    # export 0 from the pod's start: a series that appears at its first call already holds that
+    # call's tokens, and Prometheus' increase() never sees that first jump (15.2)
+    LLM_TOKENS.labels(kind=_kind)
 
 
 def token_counts(usage: Mapping[str, Any] | None) -> dict[str, int]:
@@ -43,19 +48,11 @@ def token_counts(usage: Mapping[str, Any] | None) -> dict[str, int]:
     return counts
 
 
-def answer_model(response: Mapping[str, Any]) -> str | None:
-    """The model that answered, from a raw Conversation API (alpha2) response."""
-    outputs = response.get("outputs") or []
-    first = outputs[0] if isinstance(outputs, list) and outputs else None
-    model = first.get("model") if isinstance(first, Mapping) else None
-    return model if isinstance(model, str) and model else None
-
-
-def record_usage(model: str, usage: Mapping[str, Any] | None) -> None:
+def record_usage(usage: Mapping[str, Any] | None) -> None:
     """Count one answer's tokens. Never raises: metering must not break an LLM call."""
     try:
         for kind, n in token_counts(usage).items():
-            LLM_TOKENS.labels(model=model, kind=kind).inc(n)
+            LLM_TOKENS.labels(kind=kind).inc(n)
     except Exception as e:  # a metrics bug is logged, the agent keeps talking
         log.warning("LLM usage not recorded: %s", type(e).__name__)
 

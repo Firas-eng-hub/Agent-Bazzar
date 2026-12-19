@@ -1,10 +1,4 @@
-from agentbazaar_common.metering import (
-    LLM_TOKENS,
-    answer_model,
-    exposition,
-    record_usage,
-    token_counts,
-)
+from agentbazaar_common.metering import KINDS, exposition, record_usage, token_counts
 from agentbazaar_common.talker import MeteredChatClient
 from prometheus_client import REGISTRY
 
@@ -17,9 +11,14 @@ USAGE = {
 }
 
 
-def sample(model: str, kind: str) -> float:
-    v = REGISTRY.get_sample_value("agentbazaar_llm_tokens_total", {"model": model, "kind": kind})
-    return v or 0.0
+def sample(kind: str) -> float:
+    return REGISTRY.get_sample_value("agentbazaar_llm_tokens_total", {"kind": kind}) or 0.0
+
+
+def test_every_kind_is_exported_from_the_start() -> None:
+    body, _ = exposition()  # 0 before the first call, so increase() sees the first jump
+    for kind in KINDS:
+        assert f'agentbazaar_llm_tokens_total{{kind="{kind}"}}'.encode() in body
 
 
 def test_token_counts_with_reasoning() -> None:
@@ -33,22 +32,18 @@ def test_token_counts_without_usage_or_with_junk() -> None:
 
 
 def test_record_usage_adds_up() -> None:
-    record_usage("m-test", USAGE)
-    record_usage("m-test", {"prompt_tokens": 6, "completion_tokens": 4})
-    assert sample("m-test", "prompt") == 80
-    assert sample("m-test", "completion") == 40
-    assert sample("m-test", "reasoning") == 25
+    before = {k: sample(k) for k in KINDS}
+    record_usage(USAGE)
+    record_usage({"prompt_tokens": 6, "completion_tokens": 4})
+    assert sample("prompt") - before["prompt"] == 80
+    assert sample("completion") - before["completion"] == 40
+    assert sample("reasoning") - before["reasoning"] == 25
 
 
 def test_record_usage_never_raises() -> None:
-    record_usage("m-junk", {"completion_tokens_details": "not a dict", "prompt_tokens": object()})
-    assert sample("m-junk", "prompt") == 0
-
-
-def test_answer_model() -> None:
-    assert answer_model({"outputs": [{"model": "openai/gpt-oss-20b"}]}) == "openai/gpt-oss-20b"
-    assert answer_model({"outputs": []}) is None
-    assert answer_model({}) is None
+    before = sample("prompt")
+    record_usage({"completion_tokens_details": "not a dict", "prompt_tokens": object()})
+    assert sample("prompt") == before
 
 
 def test_metered_client_counts_a_sidecar_answer() -> None:
@@ -56,20 +51,13 @@ def test_metered_client_counts_a_sidecar_answer() -> None:
         "outputs": [
             {
                 "choices": [{"finishReason": "stop", "message": {"content": "OK."}}],
-                "model": "m-client",
+                "model": "openai/gpt-oss-20b",
                 "usage": {"prompt_tokens": "74", "completion_tokens": "36", "total_tokens": "110"},
             }
         ]
     }
+    before = sample("prompt"), sample("completion")
     client = MeteredChatClient.model_construct()  # no Dapr connection needed for this method
     envelope = client.translate_response(raw, "llm")
     assert envelope["choices"][0]["message"]["content"] == "OK."
-    assert sample("m-client", "prompt") == 74
-    assert sample("m-client", "completion") == 36
-
-
-def test_exposition_lists_the_counter() -> None:
-    LLM_TOKENS.labels(model="m-expo", kind="prompt").inc(1)
-    body, ctype = exposition()
-    assert b'agentbazaar_llm_tokens_total{kind="prompt",model="m-expo"} 1.0' in body
-    assert ctype.startswith("text/plain")
+    assert (sample("prompt") - before[0], sample("completion") - before[1]) == (74, 36)

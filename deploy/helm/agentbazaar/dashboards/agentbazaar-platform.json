@@ -959,7 +959,7 @@
       "id": 25,
       "type": "stat",
       "title": "LLM cost per finished intent",
-      "description": "Cost of all agent LLM calls in the range divided by the buyer intents that finished (deal or no deal). Approximate: increase() extrapolates.",
+      "description": "All agent LLM cost divided by the buyer intents that finished (deal or no deal), both counted since the pods started (like the Purchases row: the intent counter only appears at the first intent, so increase() would miss it).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -977,7 +977,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(agentbazaar_llm_cost_usd_total[$__range])) / sum(increase(dapr_runtime_workflow_execution_count{workflow_name=\"intent_workflow\"}[$__range]))",
+          "expr": "sum(max_over_time(agentbazaar_llm_cost_usd_total[$__range])) / sum(max_over_time(dapr_runtime_workflow_execution_count{workflow_name=\"intent_workflow\"}[$__range]))",
           "legendFormat": "LLM cost per finished intent",
           "instant": false
         }

@@ -16,8 +16,10 @@ What the stack offers, checked in 15.0:
 
 ## Decision
 - The agents count tokens in-process: `MeteredChatClient` (a `DaprChatClient` subclass in `libs/common` talker)
-  adds each answer's usage to a Prometheus counter `agentbazaar_llm_tokens_total{model, kind}`
-  (`kind` = prompt | completion | reasoning). Buyer and seller agents serve it on `/metrics`.
+  adds each answer's usage to a Prometheus counter `agentbazaar_llm_tokens_total{kind}`
+  (`kind` = prompt | completion | reasoning), exported at 0 from the pod's start so `increase()` sees the first
+  call (no `model` label: the model is known only after the first answer; the price in the values is per model anyway).
+  Buyer and seller agents serve it on `/metrics`.
 - Prometheus scrapes pods annotated `agentbazaar.io/metrics: "true"` (chart value `metrics: true`) and adds the
   `app` / `pod` labels, so no agent name is needed in the code.
 - **Cost is not computed in the code**: a recording rule turns tokens into `agentbazaar_llm_cost_usd_total` with the
@@ -33,7 +35,7 @@ What the stack offers, checked in 15.0:
 - **Count tokens with a tokenizer on our side:** approximate, extra dependency, and blind to reasoning tokens.
 
 ## Consequences
-- `+` Tokens and cost per agent, per model, per pod, on the existing dashboard, with no new service.
+- `+` Tokens and cost per agent and per pod, on the existing dashboard, with no new service.
 - `+` The hidden reasoning tokens become visible: they are paid output the user never sees.
 - `−` Counters live in the pod: a pod restart resets them (Prometheus' `increase()` handles resets) and a call in
   flight when a pod is killed is not counted.

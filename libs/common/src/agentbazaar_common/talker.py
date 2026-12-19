@@ -24,7 +24,7 @@ from dapr_agents.storage.daprstores.stateservice import StateStoreService
 from dapr_agents.workflow.runners import AgentRunner
 
 from agentbazaar_common.llm import LLMError
-from agentbazaar_common.metering import answer_model, record_usage
+from agentbazaar_common.metering import record_usage
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ class MeteredChatClient(DaprChatClient):
 
     def translate_response(self, response: dict[str, Any], model: str) -> dict[str, Any]:
         envelope: dict[str, Any] = super().translate_response(response, model)
-        record_usage(answer_model(response) or model, envelope.get("usage"))
+        record_usage(envelope.get("usage"))
         return envelope
 
 

@@ -3627,3 +3627,65 @@ $ promtool check config prometheus.yml      (rendered by helm, run inside the Pr
  SUCCESS: prometheus.yml is valid prometheus config file syntax
   SUCCESS: 1 rules found
 ```
+
+### 15.2 Rollout, first measurement, and a counting bug in my panels (Claude, at the student's request)
+
+The student pushed 23cbe79 at 82 % disk ("forget the 80 % limit"). CI: all jobs green, 9 images, deploy tag
+`sha-23cbe79`; Argo CD rolled every deployment (Synced, Healthy). Disk after the rollout: **83 %**.
+
+```
+$ curl …/api/v1/targets | jq '…job=="agent-apps"…'
+seller-medina   seller-medina-64b7cc8c79-5wmbv   up
+seller-techzone seller-techzone-fbccb9c69-hxb85  up
+seller-premium  seller-premium-77bd596bb-gnzpg   up
+buyer-agent     buyer-agent-75847c6544-drtz6     up
+buyer-agent     buyer-agent-75847c6544-pgf2t     up
+$ curl …/api/v1/rules
+agentbazaar_llm_cost_usd_total ok
+$ GATEWAY_URL=http://localhost/api scripts/smoke.sh 1500 8          (15:30:12 → 15:32:10 UTC)
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"}} · escrow COMPLETED · balance 3997 → 2994
+```
+
+The counters after that one purchase (raw values, `sum by (app, kind)`):
+
+| Agent | prompt | completion | of which reasoning | cost (USD, list price) |
+|---|---|---|---|---|
+| buyer-agent (2 pods) | 2428 | 2620 | 2299 | 0.000968 |
+| seller-premium | 1750 | 2127 | 1857 | 0.000769 |
+| seller-techzone | 856 | 800 | 705 | 0.000304 |
+| seller-medina | 565 | 480 | 399 | 0.000186 |
+| **total** | **5599** | **6027** | **5260 (87 %)** | **0.00223** |
+
+What the numbers say:
+- **One purchase (3 negotiations in parallel) costs about 0.2 US cent** at Groq's list price, about 11.6 k tokens.
+- **87 % of the output tokens are hidden reasoning**, and output is the expensive side: 5260 × 0.30 / 10⁶ =
+  0.00158 USD, i.e. **71 % of the bill pays for thinking the user never sees**. For a model that only writes
+  one chat line per turn (prices are decided in code), a non-reasoning model or a lower reasoning effort would
+  cut the cost by about 3×. Noted as a possible M6 tuning, not changed now.
+- Many LLM calls failed in the same window (`dapr_component_conversation_count{success="false"}`: Groq's free tier
+  rate-limiting); those agents used their template text (TR-9). A refused call reports no usage, so it costs 0 here.
+
+**The bug.** The new Grafana row showed **$0.0016** and "4 K" tokens per kind instead of 0.00223 and 5.6–6 K, and
+"cost per finished intent" showed **$∞**:
+
+![LLM row before the fix](evidence/m5/step15-llm-row-before-fix.png)
+
+Cause: a labelled Prometheus counter only appears at its first increment, already holding that call's tokens;
+`increase()` starts from the first value it sees, so the first jump of every pod and kind was lost. The intent
+counter in the denominator has the same problem (the Purchases row already avoids it with `max_over_time`), so
+the division was by 0. Fix (written by Claude):
+
+| File | Change |
+|---|---|
+| `libs/common/src/agentbazaar_common/metering.py` | counter `agentbazaar_llm_tokens_total{kind}`: the 3 kinds are created at import, so each pod exports **0 from its start**. The `model` label is dropped: the model is only known after the first answer, so those series could not be created up front (the price in the values is per model anyway) |
+| `libs/common/src/agentbazaar_common/talker.py` | `record_usage(usage)` without the model |
+| `libs/common/tests/test_metering.py` | + "every kind is exported from the start"; the other tests count differences |
+| `dashboards/agentbazaar-platform.json` | "cost per finished intent" = `max_over_time` cost / `max_over_time` intents (since the pods started, like the Purchases row) |
+| ADR 0008, ARCHITECTURE §9.5 | label set updated |
+
+```
+$ uv run pytest -q   (libs/common · buyer-agent · seller-agent)
+27 passed · 42 passed · 141 passed
+$ uv run ruff check . && uv run ruff format --check .
+All checks passed! · 202 files already formatted
+```
