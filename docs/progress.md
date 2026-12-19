@@ -3824,3 +3824,45 @@ $ curl -s http://localhost/mail/api/v1/messages | jq …
 started. The LLM row shows how few tokens this purchase used: Groq's free tier refused most calls again, and the
 agents used their template text. "Cost per finished intent" (0.00038) is the average over the 2 purchases since the
 agent pods started; "cost" (0.0001) is the time range only.*
+
+### 16.2 Demo reset, scene 3 script, runbook (written by Claude, run at the student's request)
+
+| File | What |
+|---|---|
+| `scripts/demo-reset.sh` (new) | one command to the demo's start state: deletes leftover Chaos Mesh objects, wallets back to 5000 / 2000 TND (`wallet-reset.sh`), stock back to seed (`catalog-restock.sh`), Mailpit inbox emptied (its API under `/mail`); then prints not-ready deployments, the buyer pods, Argo CD state, each seller's `MALICIOUS` switch, disk |
+| `chaos/demo-kill-buyer.sh` (new) | scene 3: the same PodChaos as experiment 1, but **without starting a purchase** (the purchase is the one made in the browser). It targets the buyer pod whose log shows the latest intent workflow step, then prints both buyer pods every ~4 s until 2 are Ready again |
+| `docs/demo.md` (new) | the runbook: URLs and logins, the 10 minutes before (malicious switch, reset, rate-limit pause, tabs), the 6 scenes (do / show and say), after the demo, troubleshooting |
+| `dashboards/agentbazaar-platform.json` | "Blocked messages (running total)": soft max 3, so a step from 0 to 1 is visible (the axis went to 100 with no data) |
+
+Both scripts run for real. The reset (needed: the buyer was down to 988 TND, the IdeaPad stock at 0):
+```
+$ scripts/demo-reset.sh
+== 1. chaos experiments left over
+   podchaos.chaos-mesh.org "kill-buyer-mid-negotiation" deleted · podchaos … "kill-escrow-during-lock" deleted
+== 2. wallets      u42: 988.000 TND + 4012.000 -> 5000.000 TND · u7: 2000.000 TND + 0.000 -> 2000.000 TND
+== 3. stock        md-ideapad5  0 -> 4 (the other 8 listings ok)
+== 4. mailbox      Mailpit inbox emptied
+== 5. state
+   deployments not ready: none
+   buyer-agent pods: buyer-agent-6888cc54c6-bbwrd Running,buyer-agent-6888cc54c6-zwk88 Running
+   Argo CD: Synced Healthy
+   seller-techzone MALICIOUS=false · seller-medina MALICIOUS=false · seller-premium MALICIOUS=false
+   disk: 83% used, 8.2G free
+```
+Scene 3 rehearsed with `smoke.sh` standing in for the browser (the script was started 20 s after the intent):
+```
+$ chaos/demo-kill-buyer.sh                                                     (times UTC+1)
+17:17:25 buyer-agent pods: buyer-agent-6888cc54c6-bbwrd 2/2 Running · buyer-agent-6888cc54c6-zwk88 2/2 Running
+17:17:26 the purchase runs on buyer-agent-6888cc54c6-bbwrd: SIGKILL it (Chaos Mesh PodChaos)
+17:17:29 buyer-agent-6888cc54c6-qbzt2 0/2 ContainerCreating   buyer-agent-6888cc54c6-zwk88 2/2 Running
+  …
+17:18:20 buyer-agent-6888cc54c6-qbzt2 2/2 Running   buyer-agent-6888cc54c6-zwk88 2/2 Running
+17:18:22 both buyer replicas Ready again; the negotiations never stopped
+$ (smoke.sh, the purchase that was running)
+intent: DECIDED {"deal":{"shopId":"medina","price":"1003"}} · escrow COMPLETED · balance 5000 → 3997
+```
+The pod that ran the purchase was killed and the purchase still closed and paid, as in 14.2b; the replacement was
+Ready after ~54 s. (The state is reset again before the rehearsal.)
+
+Checked for the runbook: the Argo CD admin secret exists; Jaeger lists the 11 services (`gateway` included); the web
+form's labels are *Max price (TND)*, *Min RAM (GB)*, **Ask my agent**, **Approve and sign**.

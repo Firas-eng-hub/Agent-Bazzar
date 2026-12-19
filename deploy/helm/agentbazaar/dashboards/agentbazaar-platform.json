@@ -1380,7 +1380,8 @@
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 15,
-            "lineInterpolation": "stepAfter"
+            "lineInterpolation": "stepAfter",
+            "axisSoftMax": 3
           }
         },
         "overrides": []
