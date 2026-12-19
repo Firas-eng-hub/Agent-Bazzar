@@ -25,6 +25,12 @@ spec:
               service:
                 name: grafana
                 port: {number: 3000}
+          - path: /mail                # M6 step 16.1: Mailpit (demo receipts), served under /mail (MP_WEBROOT)
+            pathType: Prefix
+            backend:
+              service:
+                name: mailpit
+                port: {number: 8025}
           - path: /
             pathType: Prefix
             backend:

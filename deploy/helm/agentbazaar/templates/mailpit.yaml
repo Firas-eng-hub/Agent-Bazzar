@@ -25,6 +25,8 @@ spec:
         - name: mailpit
           image: {{ .Values.mailpit.image }}
           ports: [{containerPort: 1025}, {containerPort: 8025}]
+          env:
+            - {name: MP_WEBROOT, value: /mail}   # M6 step 16.1: the web UI is served under /mail (ingress path)
           resources:
             requests: {cpu: 20m, memory: 32Mi}
             limits: {memory: 128Mi}

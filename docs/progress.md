@@ -3755,3 +3755,56 @@ showed something we did not know: most of what we would pay goes to the model's 
 text is decoration (prices are decided in code). A non-reasoning model, or a lower reasoning effort, is the obvious
 next saving. And it taught a Prometheus lesson worth keeping: a labelled counter must exist at 0 before its first
 event, or `increase()` silently undercounts.
+
+
+## Step 16 — Demo polish (M6)
+
+**What step 16 is about.** M1 to M5 built a system that negotiates, pays, survives crashes and measures itself.
+M6 is about *showing* it: a 5-minute live demo (ARCHITECTURE §13) where one buyer buys a laptop while we break
+things on purpose. A demo is a small production of its own: it must start from a known state, every scene must be
+visible in a browser, and it must work twice in a row. Step 16 fills the gaps the design check found (a guardrail
+panel, the receipts reachable from the browser, a one-command reset, a demo-day switch for the malicious seller),
+rehearses the script, and records the real UI into the final demo video.
+
+### 16.0 Design check before writing anything (Claude)
+
+| Scene (§13) | What exists | Gap |
+|---|---|---|
+| 1–2 ask, approve, 3 live negotiations | web UI | none |
+| 3 chaos | `chaos/kill-buyer-mid-negotiation.sh` (proven in 14.2b) | no UI button |
+| 4 prompt injection blocked | `MALICIOUS: "true"` per shop (values); the guardrail publishes `guardrail.violation`, the negotiation closes as BLOCKED, the UI card shows it | switch = values change; no Grafana panel |
+| 5 deal, escrow, e-mail | web UI; Mailpit | Mailpit not on the ingress; §13 says 1350 TND, real runs close at 1003 (Medina) |
+| 6 Grafana cost, Jaeger trace, Argo CD history | all three | none |
+
+Findings: the guardrail panel needs **no code**: `dapr_component_pubsub_egress_count{topic="guardrail.violation"}` is
+already scraped (step 12 keeps the pub/sub families). Argo CD's self-heal reverts any `kubectl` change, so a
+runtime switch would need code. The gateway has no admin role, so a UI chaos button could be pressed by any user.
+
+Decisions (the student chose A and A):
+- **Chaos scene: the real script in a terminal next to the browser**, not a UI button (no code, no endpoint that
+  can crash a service, and the audience sees the actual Chaos Mesh experiment).
+- **Malicious seller: TechZone is malicious for demo day only**, one values push before and one after.
+- The final video is assembled from **recordings of the real UIs** (web app, Grafana, Jaeger, Mailpit, Argo CD,
+  terminal), with HyperFrames adding titles and captions only.
+
+Plan: 16.1 guardrail row + Mailpit at `/mail` · 16.2 `scripts/demo-reset.sh` + `docs/demo.md` runbook ·
+16.3 malicious TechZone on · 16.4 rehearsal, timing, §13 fixed · 16.5 recording and the video.
+
+### 16.1 Files: guardrail panel, receipts in the browser (written by Claude)
+
+| File | What |
+|---|---|
+| `deploy/helm/agentbazaar/dashboards/agentbazaar-platform.json` | new row "Guardrail (M6: the injection scene)": **Agent messages blocked** (red as soon as ≥ 1), **Guardrail checks**, **Blocked messages (running total)** step graph. Since-pod-start counts (`max_over_time`), the same lesson as 15.2: a Dapr counter appears only at its first event |
+| `deploy/helm/agentbazaar/templates/mailpit.yaml` | `MP_WEBROOT=/mail`: Mailpit serves its UI under `/mail` |
+| `deploy/helm/agentbazaar/templates/ingress.yaml` | path `/mail` → `mailpit:8025` (next to `/grafana` and `/jaeger`) |
+
+```
+$ helm lint deploy/helm/agentbazaar
+1 chart(s) linted, 0 chart(s) failed
+$ curl …/api/v1/query 'sum(max_over_time(dapr_component_pubsub_egress_count{app_id="guardrail-service",topic="guardrail.violation"}[1h])) or vector(0)'
+0          (no violation since the pods started: the panel shows 0, green)
+$ curl …/api/v1/query 'sum(max_over_time(dapr_runtime_service_invocation_req_recv_total{app_id="guardrail-service"}[1h]))'
+258
+```
+Chart-only: no CI run, no new image; Argo CD restarts Grafana (dashboards checksum) and Mailpit (its stored
+e-mails are in memory and are lost, harmless for the demo).
