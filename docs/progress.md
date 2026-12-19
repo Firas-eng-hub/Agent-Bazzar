@@ -3557,3 +3557,73 @@ after a step had succeeded (4). Chaos was also useful for what it broke: experim
 led to a design change (2 buyer replicas, ADR 0007), and experiment 4 showed that the refund should not depend on
 the catalog. Each failure became either a fix or a documented proposal, which is the point of doing chaos
 engineering before a demo rather than during one.
+
+
+## Step 15 — LLM token and cost metering
+
+**What step 15 is about.** Every negotiation turn of a buyer or seller agent costs an LLM call, and an LLM call
+costs tokens. So far the dashboard showed how *many* calls the agents made and how many failed, but not what they
+*cost*, and "the cost of the deal in LLM tokens" is step 6 of the demo (ARCHITECTURE §13). A production team
+watches this number like any other bill: a prompt that grows, a model that thinks too much or an agent stuck in a
+loop all show up there first. Step 15 counts the tokens of every LLM call, turns them into dollars at the
+provider's list price, and puts both on the Grafana dashboard next to the purchases they paid for.
+
+### 15.0 Design check before writing anything (Claude)
+
+What the stack already gives, checked on the cluster:
+
+```
+$ kubectl exec deploy/seller-medina -c app -- python -c '…POST 127.0.0.1:3500/v1.0-alpha2/conversation/llm/converse "Say OK."…'
+{"outputs":[{"choices":[{"finishReason":"stop","message":{"content":"OK."}}],"model":"openai/gpt-oss-20b",
+  "usage":{"completionTokens":"36","promptTokens":"74","totalTokens":"110","completionTokensDetails":{"reasoningTokens":"25"}}}]}
+$ curl …/prometheus/api/v1/label/__name__/values | grep -i -E "conversation|token|llm"
+dapr_component_conversation_count
+dapr_component_conversation_latencies_{bucket,count,sum}
+```
+
+| Finding | Consequence |
+|---|---|
+| The sidecar's answer carries the provider's token counts | the data exists, no tokenizer needed |
+| Dapr exports **no token metric** (only call counts and latencies) | the agents must count the tokens themselves |
+| `openai/gpt-oss-20b` is a **reasoning model**: 25 of the 36 output tokens were hidden "thinking" | worth its own panel: paid tokens the user never sees |
+| dapr-agents 1.1.1 copies the usage into every response (`DaprChatClient.translate_response`, streamed or not) | one small subclass catches every call |
+| CI builds every image on a code push | the dependency goes in the `agents` extra only, so only the agent images change |
+
+Decision (ADR 0008): Prometheus counters in the agents, cost as a Prometheus recording rule with the price in the
+Helm values. The `agent.llm_usage` event planned in ARCHITECTURE §7 is dropped: nothing but a dashboard reads it.
+Price: Groq list price for gpt-oss-20b, **0.075 USD per million input tokens, 0.30 per million output tokens**
+(GroqCloud rates as reported by pricing trackers, October 2026; the launch price was 0.10 / 0.50). We run on the free
+tier, so the dashboard shows "what it would cost", not a bill.
+
+Disk before the rollout: the student removed the old local-dev Docker containers and images (`dapr_placement`,
+`dapr_scheduler`, `dapr_redis`, `daprio/dapr:1.19.2`, `redis:6`): 83 % → 82 %.
+
+### 15.1 Files: count, expose, scrape, price, show (written by Claude)
+
+| File | What |
+|---|---|
+| `libs/common/src/agentbazaar_common/metering.py` (new) | counter `agentbazaar_llm_tokens_total{model, kind}` (prompt / completion / reasoning); `token_counts()` (pure: usage dict → tokens per kind, junk ignored); `record_usage()` never raises (a metrics bug must not break an LLM call); `exposition()` for `/metrics` |
+| `libs/common/src/agentbazaar_common/talker.py` | `MeteredChatClient(DaprChatClient)`: after `translate_response` records the usage with the model that answered; the agent uses it instead of `DaprChatClient` |
+| `libs/common/pyproject.toml`, `uv.lock` | `prometheus-client` in the `agents` extra (only buyer-agent and seller-agent install it) |
+| `services/{buyer-agent,seller-agent}/app/main.py` | `GET /metrics` (Prometheus text format) |
+| `libs/common/tests/test_metering.py` (new, 7 tests), `services/seller-agent/tests/test_api.py` (+1) | counts from a real sidecar answer, junk usage, never raises, the subclass counts a raw alpha2 response, `/metrics` serves the counter |
+| `deploy/helm/agentbazaar/values.yaml` | `metrics: true` on buyer-agent and the 3 sellers; `dapr.llm.priceUsdPerMillion: {input: 0.075, output: 0.30}` |
+| `deploy/helm/agentbazaar/templates/services.yaml` | pods with `metrics: true` get the annotation `agentbazaar.io/metrics: "true"` |
+| `deploy/helm/agentbazaar/templates/prometheus.yaml` | job `agent-apps` (annotated pods, `app` container, keeps `agentbazaar_*` only); `rules.yml` with the recording rule `agentbazaar_llm_cost_usd_total` = prompt × input price + completion × output price, per pod; the config checksum now covers the rules too |
+| `deploy/helm/agentbazaar/dashboards/agentbazaar-platform.json` | new row "LLM usage and cost (step 15)": cost in range, cost per finished intent, tokens by kind, reasoning share, tokens/min per agent, cost/hour per agent |
+| `docs/decisions/0008-llm-usage-as-prometheus-metrics.md` | the ADR |
+
+Checks run before the push:
+
+```
+$ uv run pytest -q   (libs/common · buyer-agent · seller-agent)
+28 passed · 42 passed · 141 passed
+$ uv run ruff check . && uv run ruff format --check .
+All checks passed! · 201 files already formatted
+$ helm lint deploy/helm/agentbazaar
+1 chart(s) linted, 0 chart(s) failed
+$ promtool check config prometheus.yml      (rendered by helm, run inside the Prometheus pod)
+  SUCCESS: 1 rule files found
+ SUCCESS: prometheus.yml is valid prometheus config file syntax
+  SUCCESS: 1 rules found
+```

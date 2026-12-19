@@ -79,3 +79,9 @@ def test_other_shops_session_is_refused() -> None:
     with make(FakeTalker("hi")) as client:
         r = client.post("/turn", json={"session": v.model_dump(mode="json")})
     assert r.status_code == 409
+
+
+def test_metrics_endpoint_serves_the_llm_token_counter() -> None:
+    res = make(FakeTalker("hi")).get("/metrics")  # scraped by Prometheus (M5 step 15)
+    assert res.status_code == 200
+    assert b"agentbazaar_llm_tokens_total" in res.content

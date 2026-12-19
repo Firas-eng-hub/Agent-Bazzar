@@ -3,8 +3,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from agentbazaar_common.dapr import DaprInvoker
+from agentbazaar_common.metering import exposition
 from agentbazaar_common.tracing import TraceContextMiddleware
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 
 from app.adapters.catalog import PricingClient
 from app.api.routes import Talker, router
@@ -46,4 +47,10 @@ def create_app(settings: Settings | None = None, talker: Talker | None = None) -
     app = FastAPI(title=f"seller-agent ({cfg.shop_id})", lifespan=lifespan)
     app.add_middleware(TraceContextMiddleware)  # forward traceparent (M5 step 11.4)
     app.include_router(router)
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics() -> Response:  # LLM token counters (M5 step 15), scraped by Prometheus
+        body, content_type = exposition()
+        return Response(body, media_type=content_type)
+
     return app

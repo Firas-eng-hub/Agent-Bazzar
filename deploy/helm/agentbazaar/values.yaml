@@ -44,6 +44,10 @@ dapr:
   llm:
     model: openai/gpt-oss-20b
     endpoint: https://api.groq.com/openai/v1   # Groq speaks the OpenAI API
+    # Groq list price of the model above, USD per million tokens (step 15: the cost panels; we run on
+    # the free tier, so this is "what it would cost"). Source: GroqCloud rates as reported by pricing
+    # trackers, Oct 2026 (launch price was 0.10 / 0.50). Change with the model; no new image needed.
+    priceUsdPerMillion: {input: 0.075, output: 0.30}
   emailFrom: receipts@agentbazaar.local
   # Service-invocation access control (step 6a), checked by the CALLEE's sidecar with the caller's mTLS
   # identity (SPIFFE id from Dapr Sentry), so a pod cannot fake it. Each callee listed here gets its own
@@ -107,6 +111,7 @@ services:
   buyer-agent:
     image: buyer-agent
     size: agent
+    metrics: true                # /metrics: LLM token counters (step 15), scraped by Prometheus
     replicas: 2                  # step 14.2: with 1 pod a crash (55 s restart) outlived BR-8's 30 s turn time
   escrow-service:
     image: escrow-service
@@ -116,6 +121,7 @@ services:
   seller-techzone:
     image: seller-agent
     size: agent
+    metrics: true
     config:
       SHOP_ID: techzone
       SHOP_NAME: TechZone
@@ -126,6 +132,7 @@ services:
   seller-medina:
     image: seller-agent
     size: agent
+    metrics: true
     config:
       SHOP_ID: medina
       SHOP_NAME: Medina
@@ -136,6 +143,7 @@ services:
   seller-premium:
     image: seller-agent
     size: agent
+    metrics: true
     config:
       SHOP_ID: premium
       SHOP_NAME: Premium

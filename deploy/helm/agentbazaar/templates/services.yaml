@@ -42,6 +42,9 @@ spec:
       labels: {app: {{ $name }}}
       annotations:
         checksum/values: {{ toJson $svc | sha256sum | trunc 16 }}   # values change → pod restarts
+        {{- if $svc.metrics }}
+        agentbazaar.io/metrics: "true"   # Prometheus job agent-apps scrapes the app's /metrics (step 15)
+        {{- end }}
         {{- if not $svc.noDapr }}
         # daprd cannot hot-reload its Configuration, Components or Resiliency here (its SIGHUP to itself is
         # denied by AppArmor, step 10.5): any change to them restarts the Dapr pods (same image, no CI, no new disk)

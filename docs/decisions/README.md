@@ -12,3 +12,4 @@ Never edit an accepted ADR's decision; write a new one that supersedes it.
 | 0005 | [Observability as built: Jaeger without a Collector, Prometheus + Grafana in the app chart](0005-observability-in-app-chart.md) | accepted |
 | 0006 | [KEDA scales the seller agents on the rate of negotiation turns, not on stream lag](0006-keda-sellers-on-turn-rate.md) | accepted |
 | 0007 | [Run two buyer-agent replicas, so a crash does not lose the live negotiations](0007-two-buyer-agent-replicas.md) | accepted |
+| 0008 | [Meter LLM tokens as Prometheus counters in the agents, cost as a recording rule](0008-llm-usage-as-prometheus-metrics.md) | accepted |

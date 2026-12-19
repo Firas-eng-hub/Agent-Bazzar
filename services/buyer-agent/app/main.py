@@ -3,8 +3,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from agentbazaar_common.dapr import DaprInvokeError, DaprInvoker
+from agentbazaar_common.metering import exposition
 from agentbazaar_common.tracing import TraceContextMiddleware, instrument_grpc
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.adapters.backends import Backends
@@ -77,4 +78,10 @@ def create_app(
     app.add_exception_handler(DaprInvokeError, _upstream_error)
     app.include_router(router)
     app.include_router(intents_router)
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics() -> Response:  # LLM token counters (M5 step 15), scraped by Prometheus
+        body, content_type = exposition()
+        return Response(body, media_type=content_type)
+
     return app

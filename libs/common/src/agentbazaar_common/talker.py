@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Iterable
+from typing import Any
 
 import dapr.ext.workflow as wf
 from dapr_agents import DaprChatClient, DurableAgent
@@ -23,6 +24,7 @@ from dapr_agents.storage.daprstores.stateservice import StateStoreService
 from dapr_agents.workflow.runners import AgentRunner
 
 from agentbazaar_common.llm import LLMError
+from agentbazaar_common.metering import answer_model, record_usage
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +34,16 @@ class _Quiet(ColorTextFormatter):
 
     def print_message(self, *args: object, **kwargs: object) -> None:
         return None
+
+
+class MeteredChatClient(DaprChatClient):
+    """DaprChatClient that counts the tokens of every answer (M5 step 15). Every call, streamed
+    or not, goes through translate_response, which already carries the usage dict."""
+
+    def translate_response(self, response: dict[str, Any], model: str) -> dict[str, Any]:
+        envelope: dict[str, Any] = super().translate_response(response, model)
+        record_usage(answer_model(response) or model, envelope.get("usage"))
+        return envelope
 
 
 class AgentTalker:
@@ -53,7 +65,7 @@ class AgentTalker:
             role=role,
             goal=goal,
             instructions=list(instructions),
-            llm=DaprChatClient(component_name=llm_component),
+            llm=MeteredChatClient(component_name=llm_component),
             state=AgentStateConfig(store=StateStoreService(store_name=statestore)),
             memory=AgentMemoryConfig(
                 store=ConversationDaprStateMemory(store_name=statestore),

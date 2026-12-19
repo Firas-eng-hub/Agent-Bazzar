@@ -3,6 +3,7 @@
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
+rule_files: [/etc/prometheus/rules.yml]
 scrape_configs:
   - job_name: dapr-sidecars
     kubernetes_sd_configs:
@@ -21,8 +22,35 @@ scrape_configs:
         action: keep
         regex: >-
           dapr_(runtime_service_invocation_(req_sent_total|req_recv_total|res_recv_total|res_recv_latency_ms_.*)|resiliency_.*|runtime_workflow_(execution|activity_execution)_.*|component_conversation_.*|component_state_(count|latencies_.*)|component_pubsub_(egress|ingress)_count|component_output_binding_count|runtime_actor_reminders_fired_total|runtime_actor_pending_actor_calls|http_server_request_count)
+  - job_name: agent-apps         # step 15: the agents' own /metrics (LLM token counters)
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces: {names: [{{ .Release.Namespace }}]}
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_agentbazaar_io_metrics, __meta_kubernetes_pod_container_name]
+        regex: true;app              # pods marked by the chart (values: metrics: true), app container only
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        target_label: app
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: agentbazaar_.*        # our counters only, not the Python runtime metrics
+        action: keep
   - job_name: prometheus
     static_configs: [{targets: ["localhost:9090"]}]
+{{- end }}
+{{- /* Recording rules (step 15): tokens -> USD at the list price in values (dapr.llm.priceUsdPerMillion).
+     Per pod, so the result is a counter that resets with the pod and increase() works on it. */}}
+{{- define "ab.prometheusRules" }}
+groups:
+  - name: llm-cost
+    rules:
+      - record: agentbazaar_llm_cost_usd_total
+        expr: >-
+          sum without (kind) (agentbazaar_llm_tokens_total{kind="prompt"}) * {{ .Values.dapr.llm.priceUsdPerMillion.input }} / 1e6
+          + sum without (kind) (agentbazaar_llm_tokens_total{kind="completion"}) * {{ .Values.dapr.llm.priceUsdPerMillion.output }} / 1e6
 {{- end }}
 # Prometheus (M5 step 12): scrapes the metrics port of every Dapr sidecar in this namespace.
 # Only the metric families the dashboards use are kept: one sidecar exposes ~500 KB per scrape,
@@ -59,6 +87,8 @@ metadata:
 data:
   prometheus.yml: |
     {{- include "ab.prometheusConfig" . | nindent 4 }}
+  rules.yml: |
+    {{- include "ab.prometheusRules" . | nindent 4 }}
 ---
 apiVersion: v1
 kind: Service
@@ -83,7 +113,7 @@ spec:
       labels: {app: prometheus}
       annotations:
         # hash of the rendered config (step 13.2 fix: .Files.Get cannot read templates/, it hashed "" and never changed)
-        checksum/config: {{ include "ab.prometheusConfig" . | sha256sum | trunc 16 }}
+        checksum/config: {{ print (include "ab.prometheusConfig" .) (include "ab.prometheusRules" .) | sha256sum | trunc 16 }}
     spec:
       serviceAccountName: prometheus
       securityContext: {runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534}
