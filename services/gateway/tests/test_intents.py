@@ -105,6 +105,15 @@ def test_approve_publishes_the_signed_intent(client: TestClient) -> None:
     assert (start.intent_id, start.buyer_id, start.signed.jws) == ("int-1", "u42", "a.b.c")
 
 
+def test_approve_takes_the_negotiation_mode(client: TestClient) -> None:
+    client.post("/intents/int-1/approve", headers=auth())
+    assert FakeAgents.started[-1].mode == "standard"  # no body: the default
+    r = client.post("/intents/int-1/approve", headers=auth(), json={"mode": "strategic"})
+    assert r.json()["mode"] == "strategic" and FakeAgents.started[-1].mode == "strategic"
+    bad = client.post("/intents/int-1/approve", headers=auth(), json={"mode": "game"})
+    assert bad.status_code == 422
+
+
 def test_intents_need_auth(client: TestClient) -> None:
     assert (
         client.post("/intents", json={"category": "laptops", "maxAmount": "1"}).status_code == 401
@@ -128,6 +137,9 @@ def test_subscription_lists_live_topics(client: TestClient) -> None:
         "negotiation.message",
         "guardrail.violation",
         "intent.updated",
+        "market.best_offer_changed",
+        "market.offer_changed",
+        "market.closed",
         "escrow.completed",
     } <= topics
 

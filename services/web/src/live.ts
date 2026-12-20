@@ -1,22 +1,26 @@
 import { useEffect, useReducer } from "react";
 import { liveUrl } from "./api";
-import type { Escrow, Intent, LiveEvent, Session, Violation } from "./types";
+import type { Escrow, Intent, LiveEvent, Market, Message, Session, Violation } from "./types";
 
 export type Blocked = { party: string; violations: Violation[]; text: string };
-export type Tracked = Session & { blocked?: Blocked };
+/** knew: the competing offer the sender of a message knew about (strategic mode), by messageKey. */
+export type Tracked = Session & { blocked?: Blocked; knew?: Record<string, string> };
 export type Live = {
   sessions: Record<string, Tracked>;
   intents: Record<string, Intent>;
   escrows: Record<string, Escrow>;
+  markets: Record<string, Market>;
 };
 
 type Action = { kind: "intent"; intent: Intent } | { kind: "event"; event: LiveEvent };
 
-const EMPTY: Live = { sessions: {}, intents: {}, escrows: {} };
+const EMPTY: Live = { sessions: {}, intents: {}, escrows: {}, markets: {} };
+
+export const messageKey = (m: Message) => `${m.round}-${m.from}-${m.type}`;
 
 function upsertSession(state: Live, session: Session): Live {
   const prev = state.sessions[session.sessionId];
-  const sessions = { ...state.sessions, [session.sessionId]: { ...session, blocked: prev?.blocked } };
+  const sessions = { ...state.sessions, [session.sessionId]: { ...session, blocked: prev?.blocked, knew: prev?.knew } };
   return { ...state, sessions };
 }
 
@@ -32,12 +36,25 @@ function reduce(state: Live, action: Action): Live {
     if (prev && prev.done.length > e.done.length && e.status === "RUNNING") return state; // late event
     return { ...state, escrows: { ...state.escrows, [e.escrowId]: e } };
   }
+  if ("market" in ev.data) {
+    const m = ev.data.market;
+    const prev = state.markets[m.marketId];
+    if (prev && prev.revision >= m.revision) return state; // late event
+    return { ...state, markets: { ...state.markets, [m.marketId]: m } };
+  }
   if (ev.topic === "negotiation.message") {
     const s = state.sessions[ev.data.sessionId];
     if (!s) return state;
     const m = ev.data.message;
-    const dup = s.messages.some((x) => x.round === m.round && x.from === m.from && x.type === m.type);
-    return dup ? state : upsertSession(state, { ...s, messages: [...s.messages, m] });
+    if (s.messages.some((x) => messageKey(x) === messageKey(m))) return state;
+    const knew = ev.data.bestOther ? { ...s.knew, [messageKey(m)]: ev.data.bestOther.amount } : s.knew;
+    // The event carries only the message: whose turn it is now, and the round, follow from it.
+    const open = s.status === "BUYER_TURN" || s.status === "SELLER_TURN";
+    const fromBuyer = m.from.startsWith("buyer:");
+    const status = open ? (fromBuyer ? "SELLER_TURN" : "BUYER_TURN") : s.status;
+    const round = fromBuyer ? m.round : Math.min(m.round + 1, 6);
+    const next = { ...s, status, round, knew, messages: [...s.messages, m] };
+    return { ...state, sessions: { ...state.sessions, [s.sessionId]: next } };
   }
   if (ev.topic === "guardrail.violation") {
     const s = state.sessions[ev.data.sessionId];

@@ -8,6 +8,7 @@ from agentbazaar_common.catalog import AgentCard, ListingOut, ShopOut
 from agentbazaar_common.dapr import DaprInvokeError, DaprInvoker
 from agentbazaar_common.escrow import EscrowView, StartEscrow
 from agentbazaar_common.intent import IntentView
+from agentbazaar_common.market import OpenMarket
 from agentbazaar_common.session import OpenSession, SessionView
 from pydantic import TypeAdapter
 
@@ -37,6 +38,14 @@ class Backends:
             _listings.validate_python(listings),
             _cards.validate_python(cards),
             _shops.validate_python(shops),
+        )
+
+    async def open_market(self, req: OpenMarket) -> None:
+        await self.dapr.invoke(
+            self.cfg.negotiation_app_id,
+            "markets",
+            http_method="POST",
+            json=req.model_dump(mode="json"),
         )
 
     async def open_session(self, req: OpenSession) -> SessionView:

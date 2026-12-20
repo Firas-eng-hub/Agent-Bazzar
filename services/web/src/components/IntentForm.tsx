@@ -1,6 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { approveIntent, createIntent } from "../api";
-import type { Intent, MandateOut } from "../types";
+import type { Intent, MandateOut, Mode } from "../types";
+
+const MODES: [Mode, string, string][] = [
+  ["standard", "Standard", "Three separate negotiations. The cheapest deal wins at the end."],
+  ["strategic", "Strategic", "The shops compete: each offer puts pressure on the others."],
+];
 
 const tnd = (a: string) => `${Number(a).toFixed(0)} TND`;
 
@@ -8,6 +13,7 @@ const tnd = (a: string) => `${Number(a).toFixed(0)} TND`;
 export function IntentForm({ token, onApproved }: { token: string; onApproved: (i: Intent) => void }) {
   const [max, setMax] = useState("1500");
   const [ram, setRam] = useState("16");
+  const [mode, setMode] = useState<Mode>("standard");
   const [draft, setDraft] = useState<MandateOut | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +37,7 @@ export function IntentForm({ token, onApproved }: { token: string; onApproved: (
   const approve = () =>
     run(async () => {
       if (!draft) return;
-      onApproved(await approveIntent(token, draft.mandate.intentId));
+      onApproved(await approveIntent(token, draft.mandate.intentId, mode));
       setDraft(null);
     });
 
@@ -48,6 +54,8 @@ export function IntentForm({ token, onApproved }: { token: string; onApproved: (
           <dd>{m.category}</dd>
           <dt>Min RAM</dt>
           <dd>{m.constraints.minRamGb ? `${m.constraints.minRamGb} GB` : "any"}</dd>
+          <dt>Negotiation</dt>
+          <dd>{MODES.find(([id]) => id === mode)?.[1]}</dd>
           <dt>Expires</dt>
           <dd>{new Date(m.exp * 1000).toLocaleString()}</dd>
         </dl>
@@ -74,6 +82,18 @@ export function IntentForm({ token, onApproved }: { token: string; onApproved: (
         Min RAM (GB)
         <input inputMode="numeric" value={ram} onChange={(e) => setRam(e.target.value)} />
       </label>
+      <fieldset className="modes">
+        <legend>Negotiation</legend>
+        {MODES.map(([id, name, what]) => (
+          <label key={id}>
+            <input type="radio" name="mode" checked={mode === id} onChange={() => setMode(id)} />
+            <span>
+              {name}
+              <span className="muted small">{what}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
       <p className="muted small">Your agent haggles with every shop at once and never offers more than this.</p>
       {error && <p className="error">{error}</p>}
       <button type="submit" disabled={busy}>

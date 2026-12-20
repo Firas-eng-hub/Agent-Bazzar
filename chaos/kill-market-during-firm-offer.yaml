@@ -1,0 +1,16 @@
+# Chaos experiment 5 (step 17.4): kill the negotiation-service pod that hosts a StrategicMarket actor while a
+# firm offer is active. Question: does the offer survive with the same price and the same deadline?
+# Applied by chaos/kill-market-during-firm-offer.sh, which fills in the pod name. Never applied by Argo CD.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: kill-market-during-firm-offer
+  namespace: agentbazaar
+spec:
+  action: pod-kill
+  mode: one
+  gracePeriod: 0                 # SIGKILL: no time to hand anything over
+  selector:
+    namespaces: [agentbazaar]
+    fieldSelectors:
+      metadata.name: POD_NAME

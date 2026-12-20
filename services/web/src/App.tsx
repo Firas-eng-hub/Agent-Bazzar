@@ -3,6 +3,7 @@ import { getWallet } from "./api";
 import { IntentForm } from "./components/IntentForm";
 import { IntentPanel } from "./components/IntentPanel";
 import { Listings } from "./components/Listings";
+import { MarketPanel } from "./components/MarketPanel";
 import { Login } from "./components/Login";
 import { NegotiationCard } from "./components/NegotiationCard";
 import { useLive } from "./live";
@@ -58,6 +59,9 @@ function Market({ token, onLogout }: { token: string; onLogout: () => void }) {
             return (
               <div key={intent.intentId} className="intent-block">
                 <IntentPanel intent={intent} escrow={intent.escrowId ? live.escrows[intent.escrowId] : undefined} />
+                {live.markets[intent.intentId] && (
+                  <MarketPanel market={live.markets[intent.intentId]} sessions={sessions} />
+                )}
                 <div className="cards">
                   {sessions.map((s) => (
                     <NegotiationCard key={s.sessionId} session={s} chosen={intent.deal?.sessionId === s.sessionId} />

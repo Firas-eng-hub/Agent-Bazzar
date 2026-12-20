@@ -1,6 +1,6 @@
 """Which user a live event belongs to. Pure."""
 
-NESTED = ("session", "intent", "escrow")  # SessionEvent, IntentEvent, EscrowEvent
+NESTED = ("session", "intent", "escrow", "market")  # SessionEvent, IntentEvent, EscrowEvent, ...
 
 
 def event_owner(data: dict[str, object]) -> str | None:

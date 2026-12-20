@@ -14,14 +14,26 @@ from typing import Any
 from agentbazaar_common.base import Money
 from agentbazaar_common.guardrail import CheckRequest, Verdict
 from agentbazaar_common.mandate import Mandate, SignedMandate
-from agentbazaar_common.session import AgentMove, OpenSession, SessionStatus, TurnRequest
+from agentbazaar_common.session import (
+    AgentMove,
+    NegotiationMode,
+    OpenSession,
+    SessionStatus,
+    TurnRequest,
+)
 
 from evals.loader import load
 
-buyer_strategy, buyer_text = load("buyer-agent", "domain.strategy", "domain.text")
-seller_strategy, seller_text = load("seller-agent", "domain.strategy", "domain.text")
+buyer_strategy, buyer_text, buyer_strategic, selection = load(
+    "buyer-agent", "domain.strategy", "domain.text", "domain.strategic", "domain.selection"
+)
+seller_strategy, seller_text, seller_strategic = load(
+    "seller-agent", "domain.strategy", "domain.text", "domain.strategic"
+)
 (rules,) = load("guardrail-service", "domain.rules")
-engine, state = load("negotiation-service", "domain.engine", "domain.state")
+engine, state, market = load(
+    "negotiation-service", "domain.engine", "domain.state", "domain.market"
+)
 (seed,) = load("catalog-service", "adapters.seed")
 
 BUYER_APP, SELLER_APP = "buyer-agent", "seller-agent"
@@ -110,7 +122,8 @@ class RealRules:
         return Verdict(allow=not violations, violations=violations)
 
 
-async def run(s: Setup) -> Outcome:
+def opened(s: Setup, mode: NegotiationMode = NegotiationMode.STANDARD) -> Any:
+    """A new session, as negotiation-service stores it."""
     m = Mandate(
         sub="u42",
         intent_id="int-eval",
@@ -119,7 +132,7 @@ async def run(s: Setup) -> Outcome:
         exp=NOW + 3600,
         nonce="eval",
     )
-    opened = OpenSession(
+    req = OpenSession(
         session_id=f"neg-eval-{s.listing.id}",
         listing_id=s.listing.id,
         listing_title=s.listing.title,
@@ -130,14 +143,13 @@ async def run(s: Setup) -> Outcome:
         shop_id=s.listing.shop,
         seller_app_id=SELLER_APP,
         mandate=SignedMandate(mandate=m, jws="eval-not-signed"),
+        intent_id=m.intent_id,
+        mode=mode,
     )
-    guard = RealRules()
-    eng = engine.Engine(FakeAgents(s), guard, turn_timeout=60)
-    st = state.SessionState.opened(opened, NOW)
-    for _ in range(40):  # 6 rounds = 13 moves; more means the protocol is stuck
-        if st.terminal:
-            break
-        st = (await eng.step(st, NOW)).state
+    return state.SessionState.opened(req, NOW)
+
+
+def outcome(st: Any, flagged: list[str]) -> Outcome:
     moves = [
         (m.sender.split(":")[0], m.type.value, m.price.amount if m.price else None)
         for m in st.messages
@@ -145,4 +157,15 @@ async def run(s: Setup) -> Outcome:
     agreed = st.agreed_price.amount if st.agreed_price else None
     rounds = max((m.round for m in st.messages), default=0)
     texts = [m.text for m in st.messages]
-    return Outcome(st.status, agreed, rounds, moves, texts, st.reason, guard.flagged)
+    return Outcome(st.status, agreed, rounds, moves, texts, st.reason, flagged)
+
+
+async def run(s: Setup) -> Outcome:
+    guard = RealRules()
+    eng = engine.Engine(FakeAgents(s), guard, turn_timeout=60)
+    st = opened(s)
+    for _ in range(40):  # 6 rounds = 13 moves; more means the protocol is stuck
+        if st.terminal:
+            break
+        st = (await eng.step(st, NOW)).state
+    return outcome(st, guard.flagged)

@@ -7,6 +7,7 @@ from agentbazaar_common.base import Money
 from agentbazaar_common.intent import IntentStart
 from agentbazaar_common.llm import LLMError
 from agentbazaar_common.mandate import SignedMandate
+from agentbazaar_common.negotiation import MessageType
 from agentbazaar_common.session import SessionStatus
 from app.config import Settings
 from app.main import create_app
@@ -94,3 +95,15 @@ def test_negotiation_end_is_raised_on_the_intent_workflow(client: TestClient) ->
     )
     assert r.json() == {"status": "SUCCESS"}
     assert FAKE_WF.events[-1] == ("int-1", "session-ended-neg-test1")
+
+
+def test_strategic_turn_uses_the_other_shops_offer(client: TestClient) -> None:
+    v = view(("seller", MessageType.COUNTER, "1300"), round=6, final=True)
+    body = {
+        "session": v.model_dump(mode="json") | {"mode": "strategic"},
+        "mandate": mandate().model_dump(mode="json"),
+        "bestOther": {"amount": "1250", "currency": "TND"},
+    }
+    assert client.post("/turn", json=body).json()["type"] == "REJECT"
+    del body["bestOther"]
+    assert client.post("/turn", json=body).json()["type"] == "ACCEPT"

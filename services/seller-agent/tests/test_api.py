@@ -85,3 +85,16 @@ def test_metrics_endpoint_serves_the_llm_token_counter() -> None:
     res = make(FakeTalker("hi")).get("/metrics")  # scraped by Prometheus (M5 step 15)
     assert res.status_code == 200
     assert b"agentbazaar_llm_tokens_total" in res.content
+
+
+def test_strategic_turn_undercuts_the_other_shop() -> None:
+    v = view(("buyer", MessageType.OFFER, "900"))
+    body = {
+        "session": v.model_dump(mode="json") | {"mode": "strategic"},
+        "bestOther": {"amount": "1300", "currency": "TND"},
+    }
+    talker = FakeTalker("hi")
+    with make(talker) as c:
+        out = c.post("/turn", json=body).json()
+    assert Decimal(out["price"]["amount"]) == Decimal("1286")
+    assert talker.ids == ["neg-test1-seller-1-1286"]  # a retry with another price: another text

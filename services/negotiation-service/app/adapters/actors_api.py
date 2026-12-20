@@ -1,4 +1,4 @@
-"""Calls the NegotiationSession actor through the Dapr sidecar's actor API."""
+"""Calls our actors (sessions, strategic markets) through the Dapr sidecar's actor API."""
 
 from typing import Any
 
@@ -6,19 +6,20 @@ import httpx
 from agentbazaar_common import tracing
 from agentbazaar_common.dapr import sidecar_url
 
-ACTOR_TYPE = "NegotiationSession"
+SESSION, MARKET = "NegotiationSession", "StrategicMarket"  # actor types = class names
 
 
 class ActorUnavailable(Exception):
     pass
 
 
-class SessionActors:
-    def __init__(self, base_url: str | None = None, timeout: float = 10.0) -> None:
+class ActorCalls:
+    def __init__(self, actor_type: str, base_url: str | None = None, timeout: float = 10.0) -> None:
+        self.actor_type = actor_type
         self._client = httpx.AsyncClient(base_url=base_url or sidecar_url(), timeout=timeout)
 
-    async def call(self, session_id: str, method: str, body: Any = None) -> Any:
-        path = f"/v1.0/actors/{ACTOR_TYPE}/{session_id}/method/{method}"
+    async def call(self, actor_id: str, method: str, body: Any = None) -> Any:
+        path = f"/v1.0/actors/{self.actor_type}/{actor_id}/method/{method}"
         try:
             resp = await self._client.put(path, json=body, headers=tracing.headers())
         except httpx.HTTPError as e:

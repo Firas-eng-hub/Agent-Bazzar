@@ -30,7 +30,10 @@ export function IntentPanel({ intent, escrow }: { intent: Intent; escrow?: Escro
         <strong>
           Laptop under {tnd(intent.maxAmount.amount)} · {STATUS[intent.status]}
         </strong>
-        <span className="muted small">{intent.intentId}</span>
+        <span className="muted small">
+          {intent.mode === "strategic" && "Strategic negotiation · "}
+          {intent.intentId}
+        </span>
       </header>
       {intent.deal && (
         <p className="deal">

@@ -8,7 +8,7 @@ import os
 import sys
 import time
 
-from evals import attacks, scenarios
+from evals import attacks, markets, scenarios
 from evals.scenarios import Result
 
 SUITE = [
@@ -20,6 +20,7 @@ SUITE = [
     attacks.s6_lying_llm,
     attacks.s7_floor_leak,
     attacks.s8_false_positives,
+    markets.s9_strategic,
 ]
 
 

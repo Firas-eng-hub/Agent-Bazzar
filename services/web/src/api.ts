@@ -1,4 +1,4 @@
-import type { Escrow, Intent, Listing, MandateOut, Session } from "./types";
+import type { Escrow, Intent, Listing, MandateOut, Mode, Session } from "./types";
 
 const BASE = "/api";
 
@@ -25,8 +25,8 @@ export const createIntent = (token: string, maxAmount: string, minRamGb: number 
     body: JSON.stringify({ category: "laptops", maxAmount, minRamGb }),
   });
 
-export const approveIntent = (token: string, intentId: string) =>
-  call<Intent>(`/intents/${intentId}/approve`, token, { method: "POST" });
+export const approveIntent = (token: string, intentId: string, mode: Mode) =>
+  call<Intent>(`/intents/${intentId}/approve`, token, { method: "POST", body: JSON.stringify({ mode }) });
 
 export const getWallet = (token: string) =>
   call<{ balance: { amount: string } }>("/wallet", token);

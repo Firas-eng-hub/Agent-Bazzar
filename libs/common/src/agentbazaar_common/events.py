@@ -1,9 +1,10 @@
 """Pub/sub topics and event payloads (ARCHITECTURE section 7). Payloads are the CloudEvent data."""
 
-from agentbazaar_common.base import CamelModel
+from agentbazaar_common.base import CamelModel, Money
 from agentbazaar_common.escrow import EscrowView
 from agentbazaar_common.guardrail import Violation
 from agentbazaar_common.intent import IntentView
+from agentbazaar_common.market import MarketView
 from agentbazaar_common.negotiation import NegotiationMessage
 from agentbazaar_common.session import Party, SessionView
 
@@ -13,6 +14,9 @@ NEGOTIATION_STARTED = "negotiation.started"
 NEGOTIATION_MESSAGE = "negotiation.message"
 NEGOTIATION_AGREED = "negotiation.agreed"
 NEGOTIATION_FAILED = "negotiation.failed"
+MARKET_BEST_OFFER_CHANGED = "market.best_offer_changed"
+MARKET_OFFER_CHANGED = "market.offer_changed"  # any other change: the best offer is the same
+MARKET_CLOSED = "market.closed"
 GUARDRAIL_VIOLATION = "guardrail.violation"
 INTENT_CREATED = "intent.created"
 INTENT_UPDATED = "intent.updated"
@@ -40,6 +44,9 @@ LIVE_TOPICS = [
     NEGOTIATION_MESSAGE,
     NEGOTIATION_AGREED,
     NEGOTIATION_FAILED,
+    MARKET_BEST_OFFER_CHANGED,
+    MARKET_OFFER_CHANGED,
+    MARKET_CLOSED,
     GUARDRAIL_VIOLATION,
     INTENT_UPDATED,
     *ESCROW_TOPICS,
@@ -59,6 +66,13 @@ class MessageEvent(CamelModel):
     buyer_id: str
     shop_id: str
     message: NegotiationMessage
+    best_other: Money | None = None  # strategic mode: the competing offer the sender knew
+
+
+class MarketEvent(CamelModel):
+    """market.*: the market after the change."""
+
+    market: MarketView
 
 
 class ViolationEvent(CamelModel):

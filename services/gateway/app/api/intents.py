@@ -6,7 +6,7 @@ from agentbazaar_common.base import Amount, CamelModel, Money
 from agentbazaar_common.escrow import EscrowView
 from agentbazaar_common.intent import IntentStart, IntentStatus, IntentView
 from agentbazaar_common.mandate import MandateConstraints, MandateOut, MandateRequest, SignedMandate
-from agentbazaar_common.session import SessionView
+from agentbazaar_common.session import NegotiationMode, SessionView
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import status as http
 from pydantic import Field
@@ -21,6 +21,10 @@ class IntentIn(CamelModel):
     category: str = Field(min_length=1, max_length=32)
     max_amount: Amount = Field(gt=0)
     min_ram_gb: int | None = Field(default=None, ge=0, le=256)
+
+
+class ApproveIn(CamelModel):
+    mode: NegotiationMode = NegotiationMode.STANDARD
 
 
 def get_agents(request: Request) -> AgentsClient:
@@ -46,14 +50,17 @@ async def create_intent(
 
 
 @router.post("/intents/{intent_id}/approve", status_code=http.HTTP_202_ACCEPTED)
-async def approve_intent(intent_id: str, user: User, wallet: Wallet, agents: Agents) -> IntentView:
+async def approve_intent(
+    intent_id: str, user: User, wallet: Wallet, agents: Agents, body: ApproveIn | None = None
+) -> IntentView:
     """Step 2: the wallet signs the mandate (BR-2) and the buyer agent is told to start."""
+    mode = body.mode if body else NegotiationMode.STANDARD  # no body: clients from before ADR 0009
     out = await wallet.approve_mandate(intent_id, user.user_id)
     if out.jws is None:
         raise HTTPException(http.HTTP_409_CONFLICT, "mandate not signed")
     signed = SignedMandate(mandate=out.mandate, jws=out.jws)
     await agents.start_intent(
-        IntentStart(intent_id=intent_id, buyer_id=user.user_id, signed=signed)
+        IntentStart(intent_id=intent_id, buyer_id=user.user_id, signed=signed, mode=mode)
     )
     m = out.mandate
     return IntentView(
@@ -62,6 +69,7 @@ async def approve_intent(intent_id: str, user: User, wallet: Wallet, agents: Age
         category=m.category,
         max_amount=Money(amount=m.max_amount),
         status=IntentStatus.STARTING,
+        mode=mode,
     )
 
 

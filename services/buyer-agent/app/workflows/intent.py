@@ -1,9 +1,9 @@
 """The intent workflow (Dapr Workflow, TR-7): one durable run per approved mandate.
 
-find offers -> open up to 3 sessions in parallel (fan-out) -> wait until each one ends
-(fan-in on external events raised from negotiation.agreed/failed) -> pick the best deal
--> start the escrow. The workflow body is deterministic and replayed after a crash;
-all I/O happens in activities, which are retried.
+find offers -> (strategic mode: open their market) -> open up to 3 sessions in parallel
+(fan-out) -> wait until each one ends (fan-in on external events raised from
+negotiation.agreed/failed) -> pick the best deal -> start the escrow. The workflow body is
+deterministic and replayed after a crash; all I/O happens in activities (activities.py).
 """
 
 from datetime import timedelta
@@ -11,15 +11,22 @@ from typing import Any
 
 import dapr.ext.workflow as wf
 from agentbazaar_common.base import Money
-from agentbazaar_common.dapr import DaprInvoker
 from agentbazaar_common.escrow import StartEscrow
-from agentbazaar_common.events import INTENT_UPDATED, IntentEvent
 from agentbazaar_common.intent import IntentStart, IntentStatus, IntentView, Offer
-from agentbazaar_common.session import TERMINAL, OpenSession, SessionView
+from agentbazaar_common.market import OpenMarket
+from agentbazaar_common.session import TERMINAL, NegotiationMode, SessionView
 
-from app.adapters.backends import Backends
 from app.config import Settings
-from app.domain.selection import best_deal, pick_offers
+from app.domain.selection import best_deal
+from app.workflows import activities
+from app.workflows.activities import (
+    intent_find_offers,
+    intent_open_market,
+    intent_open_session,
+    intent_poll_sessions,
+    intent_record,
+    intent_start_escrow,
+)
 
 Json = dict[str, Any]
 RETRY = wf.RetryPolicy(
@@ -34,65 +41,6 @@ POLL_SECONDS = 15
 
 def ended_event(session_id: str) -> str:
     return f"session-ended-{session_id}"
-
-
-def _backends() -> Backends:
-    return Backends(DaprInvoker(), _cfg)
-
-
-async def intent_find_offers(ctx: wf.WorkflowActivityContext, inp: Json) -> list[Json]:
-    start = IntentStart.model_validate(inp)
-    b = _backends()
-    async with b.dapr:
-        listings, cards, shops = await b.market(start.signed.mandate.category)
-    return [
-        o.model_dump(mode="json") for o in pick_offers(listings, cards, shops, start.signed.mandate)
-    ]
-
-
-async def intent_open_session(ctx: wf.WorkflowActivityContext, inp: Json) -> None:
-    """Idempotent: the session actor returns an already open session unchanged."""
-    start, offer = IntentStart.model_validate(inp["start"]), Offer.model_validate(inp["offer"])
-    req = OpenSession(
-        session_id=offer.session_id,
-        listing_id=offer.listing_id,
-        listing_title=offer.listing_title,
-        category=offer.category,
-        list_price=offer.list_price,
-        buyer_id=start.buyer_id,
-        buyer_app_id=_cfg.app_id,
-        shop_id=offer.shop_id,
-        seller_app_id=offer.seller_app_id,
-        mandate=start.signed,
-        intent_id=start.intent_id,
-    )
-    b = _backends()
-    async with b.dapr:
-        await b.open_session(req)
-
-
-async def intent_start_escrow(ctx: wf.WorkflowActivityContext, inp: Json) -> str:
-    b = _backends()
-    async with b.dapr:
-        return (await b.start_escrow(StartEscrow.model_validate(inp))).escrow_id
-
-
-async def intent_poll_sessions(ctx: wf.WorkflowActivityContext, inp: list[str]) -> list[Json]:
-    b = _backends()
-    async with b.dapr:
-        views = [await b.session(sid) for sid in inp]
-    return [v.model_dump(mode="json") for v in views if v is not None]
-
-
-async def intent_record(ctx: wf.WorkflowActivityContext, inp: Json) -> None:
-    """Read model for GET /intents/{id}, then the live event for the UI."""
-    view = IntentView.model_validate(inp)
-    b = _backends()
-    async with b.dapr:
-        await b.save_intent(view)
-        await b.dapr.publish(
-            _cfg.pubsub_name, INTENT_UPDATED, IntentEvent(intent=view).model_dump(mode="json")
-        )
 
 
 def wait_for_ends(ctx: wf.DaprWorkflowContext, offers: list[Offer]) -> Any:
@@ -130,6 +78,7 @@ def intent_workflow(ctx: wf.DaprWorkflowContext, inp: Json) -> Any:
         category=m.category,
         max_amount=Money(amount=m.max_amount),
         status=IntentStatus.STARTING,
+        mode=start.mode,
     )
 
     def record(**changes: Any) -> Any:
@@ -145,6 +94,15 @@ def intent_workflow(ctx: wf.DaprWorkflowContext, inp: Json) -> Any:
         yield record(status=IntentStatus.NO_DEAL, reason="no shop has a matching listing")
         return view.model_dump(mode="json")
     try:
+        if start.mode is NegotiationMode.STRATEGIC:
+            req = OpenMarket(
+                market_id=start.intent_id,
+                buyer_id=start.buyer_id,
+                sessions={o.session_id: o.shop_id for o in offers},
+            )
+            yield ctx.call_activity(
+                intent_open_market, input=req.model_dump(mode="json"), retry_policy=RETRY
+            )
         yield wf.when_all(
             [
                 ctx.call_activity(
@@ -178,12 +136,7 @@ def intent_workflow(ctx: wf.DaprWorkflowContext, inp: Json) -> Any:
 def register(runtime: wf.WorkflowRuntime, cfg: Settings) -> None:
     global _cfg
     _cfg = cfg
+    activities.configure(cfg)
     runtime.register_workflow(intent_workflow)
-    for activity in (
-        intent_find_offers,
-        intent_open_session,
-        intent_poll_sessions,
-        intent_start_escrow,
-        intent_record,
-    ):
+    for activity in activities.ALL:
         runtime.register_activity(activity)

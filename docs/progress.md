@@ -3972,3 +3972,297 @@ What the rehearsal changed:
 - **Runbook:** timing (~5 min) and a note that Argo CD shows commit authors (name and e-mail) on screen in scene 6.
 - The browser session was also recorded (`rehearsal.webm`, 15 MB, kept in the scratchpad only): a backup, not the
   final video.
+
+### 16.5 The demo video (Claude, at the student's request)
+
+**What 16.5 is about.** A film of the demo, for the professor and as a backup if the live demo fails: **3 min 43 s**,
+1920×1080, 30 fps. The first half follows **one real purchase**, `int-0dc2b24efe40`; the second half shows what is behind
+it: the trace, every row of the Grafana dashboard, autoscaling, and the CI/CD run. Everything on screen is an existing UI
+or real terminal output; only titles, captions and the orange outlines were added. Cut with HyperFrames; project and
+MP4: `demo-video/` (outside this repo).
+
+| Part | Source | Shown |
+|---|---|---|
+| Purchase (0:00) | browser recording | 1500 TND / 8 GB, mandate, 3 live negotiations, TechZone blocked, deal at 1003 TND, escrow steps, receipt |
+| Pod kill (0:39) | output of `chaos/demo-kill-buyer.sh`, replayed in xterm.js | SIGKILL 09:57:24, replacement Ready 09:58:41 (77 s) |
+| Jaeger (1:31) | browser recording | the purchase as one trace: 998 spans, 10 services |
+| Grafana (1:40) | screenshots of the live dashboard, 09:55–10:01 | the whole dashboard, then each row: full UI and its purpose, then a zoom on what this purchase did |
+| Autoscaling (2:38) | output of `scripts/load.sh` + `kubectl get hpa -w`, and Grafana | 8 buyers at one shop: medina 1 → 2 → 1 pods |
+| CI/CD (3:06) | GitHub Actions run 50505988575, commit `5e47bed`, Argo CD | 24 jobs, 9 images, the tag bump, the synced app |
+
+**What each Grafana row said about this purchase** (read from Prometheus before writing the captions):
+
+| Row | Finding |
+|---|---|
+| Purchases | 0 failed escrows since the services started |
+| LLM | 51.4 % of the LLM calls failed, and the deal still closed: prices never depend on the LLM |
+| Service calls | busiest link: negotiation-service → guardrail-service (0.38 calls/s at the peak) |
+| Resiliency | the LLM circuit breaker opened for buyer-agent and seller-premium |
+| Workflows and state | Redis p95 under 15 ms for every app |
+| LLM usage and cost | about 0.002 USD |
+| Guardrail | blocked messages 3 → 4: the TechZone attack (the first 3 are earlier rehearsals) |
+
+**The scaling run** (20 December, times UTC+1):
+```
+$ GATEWAY_URL=http://localhost/api scripts/load.sh 8 900 8 &      $ kubectl get hpa keda-hpa-seller-medina -w
+12:24:53 8 intents approved (max 900 TND, >= 8 GB)
+keda-hpa-seller-medina   178m/150m (avg)   replicas 1             (0.178 turns/s, target 0.15 per pod)
+keda-hpa-seller-medina   89m/150m (avg)    replicas 2
+12:25:45 8/8 intents finished after 52 s
+keda-hpa-seller-medina   0/150m (avg)      replicas 1             (~2 min later)
+```
+- **Limit seen:** the new pod was scraped at 12:26:00, just after the last negotiation ended, so it did no work for this
+  rush. Scaling helps rushes longer than about a minute, as already noted in 13.3.
+- **A first attempt was discarded:** two browsers were recording during the load test, the VM load reached 58, the new pod
+  restarted twice and KEDA could not read its metric for a while (`<unknown>/150m`). Recorded again with no browser open.
+
+**Edits to know about:** waiting time is shortened; the author e-mail in Argo CD is replaced by `<e-mail hidden>`; the app
+is shown at 120 % browser zoom.
+- **The kill, checked in the trace:** 19 turn spans start after the SIGKILL, the first 6 s later. One buyer turn took
+  33 s, so the purchase was slowed, not lost. Medina's 1020 and 1003 TND messages came after the kill.
+- **UI finding:** a negotiation card does not scroll to its newest message and keeps showing "round 1/6 · Your agent is
+  thinking" until the session ends, so a running negotiation can look frozen. In a live demo, scroll inside the card.
+
+![Contact sheet of the film, one frame every 6 s](evidence/m6/step16-5-video-contact-sheet.png)
+![The whole Grafana dashboard during the purchase](evidence/m6/step16-5-grafana-whole.png)
+![Autoscaling: turns per second and seller pods](evidence/m6/step16-5-grafana-scaling.png)
+![The CI/CD run on GitHub Actions](evidence/m6/step16-5-github-actions.png)
+
+---
+
+## Step 17 — Strategic negotiation (M7)
+
+**What step 17 is about.** Until now the buyer ran three separate duels: no shop was affected by another shop's price, and
+the prices were compared only at the end. In Strategic mode the three shops compete in one market. That brings in game
+theory (what is my best move, given what the others offer?) and with it a need that is hard to meet without help: a best
+offer shared by three parallel negotiations, with a deadline, and exactly one winner, even if a pod crashes. Step 17 builds
+it from the inside out: first the rules as plain Python, then Dapr, then the UI, then the crash test.
+Design: [strategic-negotiation.md](strategic-negotiation.md), [ADR 0009](decisions/0009-strategic-negotiation.md).
+
+### 17.1 Strategies, market rules and comparison (Claude, at the student's request) ✅
+
+**What 17.1 is about.** Before connecting anything to Dapr, we check two things: that the rules are correct, and that the
+strategy changes the negotiation at all. Everything here is local and pure: no cluster, no LLM, no network. The running
+services do not call this code yet, so Standard mode and the demo are unchanged.
+
+| File | What it does |
+|---|---|
+| `services/buyer-agent/app/domain/strategic.py` | estimates the shop's floor from its visible prices (Bayesian update), bargains toward the Nash split, uses the best other offer as its limit, weighs the cost of waiting |
+| `services/seller-agent/app/domain/strategic.py` | undercuts a competing offer by 1 % of the list price when its floor allows it; otherwise holds its price |
+| `services/negotiation-service/app/domain/market.py` | firm offers, deadlines, one winner; the future `StrategicMarket` actor will run these rules |
+| `evals/purchase.py`, `evals/compare.py` | one whole purchase per mode; the comparison report |
+| `evals/markets.py` | new CI gate scenario **S9**: every rule holds, for every order of the shops' turns |
+
+**All checks**
+```
+$ scripts/test-all.sh
+== pytest services/buyer-agent/            127 passed    (42 before)
+== pytest services/negotiation-service/    36 passed     (22 before)
+== pytest services/seller-agent/           274 passed    (141 before)
+== agent eval gate
+## Agent eval gate: PASSED
+9 scenarios, 627 negotiations, 7.2 s                     (8 scenarios, 227 negotiations before)
+exit 0
+```
+The other suites, ruff, mypy and the web type-check pass too. S9 alone: 144 purchases, 400 negotiations, 136 deals (94 %).
+
+**The comparison**
+```
+$ uv run python -m evals.compare
+## Standard vs Strategic: 603 purchases, delta 0.95
+Broken business rules: 0. Claims or offers refused: 0.
+```
+The 603 purchases combine the seeded laptops (one per shop), 5 budgets and the 27 ways to give the three selling styles to
+the shops. All modes get the same ones.
+
+| Metric | Standard | Isolated (control) | Strategic |
+|---|---|---|---|
+| deals, of the 600 possible | 594 | 594 | 594 |
+| average price | 1158 TND | 1133 TND | **1124 TND** |
+| average saving vs list | 8.5 % | 10.5 % | **11.6 %** |
+| average rounds until decided | **5.3** | 6.0 | 6.0 |
+| average distance from the Nash price | 43 TND | 37 TND | **29 TND** |
+
+**A result that looked too good.** The first run said Strategic was cheaper in all 594 deals. Such a uniform result needed
+an explanation, so we added a control, *Isolated*: the new buyer strategy, but with no shared market and Standard sellers.
+It splits the 33.9 TND gain in two:
+
+| Source of the gain | Average | Purchases affected |
+|---|---|---|
+| a tougher buyer (Isolated vs Standard) | −24.9 TND | all 594 |
+| **competition between the shops** (Strategic vs Isolated) | **−9.0 TND** | 224 of 594 (38 %); no change in the others |
+
+**The price of patience.** `delta` is the share of a payoff that is left after waiting one more round:
+
+| delta | Difference vs Standard | Rounds |
+|---|---|---|
+| 0.90 (impatient) | −18.5 TND | 5.2 |
+| **0.95** (chosen before the runs) | −33.9 TND | 6.0 |
+| 0.99 (patient) | −34.4 TND | 6.0 |
+
+**One bug found:** S9 crashed when no shop was within the buyer's budget. S9 now skips these cases; the real buyer
+workflow already ends them as `NO_DEAL`.
+
+**What it proves.** The market rules allow one winner and respect every deadline, budgets and floors are never broken, and
+competition does lower prices.
+
+**What it does not prove.**
+- Nothing about Dapr yet: the market here is a loop in one process. The crash proof comes with the actor.
+- No claim was refused in these runs, so the two-claims case is covered by unit tests only
+  (`test_two_claims_one_winner`), not yet under real concurrency.
+- The sellers do not adapt to a tougher buyer. Smarter sellers would probably reduce the −24.9 TND part.
+- The laptops differ, but the buyer compares only their prices, as Standard mode does.
+
+### 17.2 The StrategicMarket actor, on a real Dapr runtime (Claude, at the student's request) ✅
+
+**What 17.2 is about.** In 17.1 the market was a loop in one process. Now it becomes a Dapr actor shared by three
+negotiations that really run in parallel, in other actors. Two questions only a real runtime can answer: do simultaneous
+claims still give one winner, and do the 30-second deadlines fire? Everything ran on the VM with `dapr run`, next to the
+cluster: nothing was pushed or deployed. Standard mode stays the default.
+
+| Part | Change |
+|---|---|
+| `libs/common` | `mode` (`standard` / `strategic`), `market.py` schemas, events `market.best_offer_changed` and `market.closed` |
+| gateway | `POST /intents/{id}/approve` accepts an optional `{"mode": "strategic"}` |
+| buyer-agent | the workflow opens the market before the sessions; activities moved to `workflows/activities.py` (200-line rule) |
+| negotiation-service | actor `StrategicMarket` (`adapters/market_actor.py`), `POST /markets`, `GET /markets/{id}`; the engine reads the market before a turn and writes to it after |
+| agents | use `strategic.py` when the session is strategic, with the best other offer sent by negotiation-service |
+| `scripts/smoke.sh` | `SMOKE_MODE=strategic` |
+
+**The delicate point: one turn writes in two places.** A turn writes to the market, then to the session. If the service
+dies in between, the turn is played again, and the agent could now name another price. So the replayed turn first asks the
+market what it already recorded, and repeats exactly that (`domain/strategic.py: resume`). A session that had already won
+still ends `AGREED`, even after its turn timeout.
+
+**A purchase where the shops are close** (`SMOKE_MODE=strategic scripts/smoke.sh 1500 16`, LLM off, shortened):
+```
+intent int-733a1f091fd2 ... approved (mandate signed, strategic mode)
+TechZone, ThinkPad T14 (list 1490)     asks 1406, 1358, 1334, 1304, 1304   => AGREED 1304
+Medina, EliteBook 840 G8 (list 1650)   asks 1615, 1342, 1318, 1318, 1318   => FAILED  another shop won
+Premium, XPS 13 (list 1750)            asks 1740, 1720, 1700               => FAILED  rejected by buyer
+escrow: {"status":"COMPLETED","done":["VERIFY","LOCK","RESERVE","SHIP","RELEASE"]}
+```
+Medina falls from 1615 to 1342 in one turn because TechZone is at 1358; its usual second price is 1563. TechZone then
+answers with 1304. In Standard mode the same laptop costs 1334 (eval S1).
+
+**Where competition changes nothing** (`scripts/smoke.sh 1500 8`): Medina's IdeaPad 5 is so much cheaper than the other
+laptops that no rival can threaten it. Strategic 960 TND, Standard 1003 TND: that gain comes from the tougher buyer only.
+
+**Simultaneous claims** (20 markets, three claims sent together to the real actor):
+```
+markets: 20, markets without exactly one winner: 0
+winners: {'techzone': 19, 'medina': 1}  refused: {'market closed': 40}
+actor calls: 160, median 76 ms, p95 189 ms
+```
+**Deadlines, fired by the Dapr scheduler** (second offer sent 5 s after the first):
+```
+t+ 5.3s offers [('techzone', '1100'), ('medina', '1150')]
+t+30.1s offers [('medina', '1150')]
+t+35.3s offers []
+claim after expiry: {'refusal': 'no valid firm offer'}
+```
+**With the real LLM** (two shops left in stock): Medina agreed at 1386 TND, escrow COMPLETED, 83 s for the whole script.
+No offer expired during a turn. Groq refused many calls (HTTP 429), so 7 turns used the template text, as designed (TR-9).
+
+| Check | Result |
+|---|---|
+| `scripts/test-all.sh` | exit 0; negotiation-service 52 tests (36 after 17.1), buyer-agent 129, seller-agent 275, gateway 18 |
+| Eval gate | 9 scenarios, 627 negotiations, PASSED; S9 now runs the real engine |
+| `evals.compare` | same figures as in 17.1 through the real engine |
+
+**What it proves.** On a real Dapr runtime the shops influence each other, simultaneous claims give one winner, offers
+expire on time, and the purchase ends in one escrow.
+
+**What it does not prove yet.** No pod was killed: crash recovery is covered by unit tests only, and the failover time with
+two replicas is unknown.
+
+**Problems met**
+- The local Dapr containers were gone. Redis, placement and scheduler were started by hand and removed afterwards.
+- `scripts/dev-up.sh` failed twice: `Port 3500 is not available` for the gateway's sidecar, although nothing held the port
+  before or after. Cause not found. Worked around with a temporary copy of `dapr.yaml` using port 3520.
+- The local dev database was used: the demo buyer has 171 TND left and the ThinkPad T14 is out of stock there. The
+  cluster's data was not touched.
+
+**Design change.** Step 6 of the plan (the guardrail checks that a claimed competing offer is real) is no longer needed:
+the agents never make that claim. negotiation-service reads the best other offer from the market and sends it to them.
+
+### 17.3 Strategic mode in the UI (Claude, at the student's request) ✅
+
+**What 17.3 is about.** The market works, but nobody can see it. The user now chooses *Standard* or *Strategic* before
+asking the agent, and in Strategic mode a panel above the three chats shows the competition live: who has the best firm
+offer, who is beaten, how many seconds each offer still holds, and who won.
+
+| File | Change |
+|---|---|
+| `IntentForm.tsx` | Standard / Strategic choice, repeated on the mandate to approve |
+| `MarketPanel.tsx` (new) | best offer, standing and firm price per shop, countdown, final saving against the list price |
+| `NegotiationCard.tsx` | "Knew of a rival offer at …" under a message; "Not chosen" instead of a red "No deal" for the losing shops |
+| `live.ts` | market events; round and turn now follow every message |
+| negotiation-service | every offer change is published (`market.offer_changed`) with a revision number; messages carry the rival offer the sender knew |
+
+**A gap found while building it.** 17.2 announced only a new *best* offer, so the other shops' prices and the countdown
+would have gone stale. Every change is now published, and the revision number lets the UI ignore a late event.
+
+**An older problem fixed for both modes** (found in 16.5): a card stayed on "round 1/6 · Your agent is thinking" until the
+end and did not scroll. It now follows each message.
+
+**Test in the browser** (local Dapr, LLM off, max 1500 TND, 16 GB), what the panel showed:
+```
+ 7.6s  Best offer: 1317 TND from TechZone
+ 8.8s  TechZone 1317 best     Medina 1615 beaten   Premium 1740 beaten
+10.1s  TechZone 1275 best     Medina 1563 beaten   Premium 1720 beaten
+11.6s  TechZone 1254 best     Medina 1510 beaten   Premium out
+12.6s  TechZone 1239 best     Medina out           Premium out
+14.7s  TechZone won at 1239 TND. 151 TND under the list price of 1390 TND, decided in round 6.
+```
+The payment ended `COMPLETED` 45 s after it started: the VM was overloaded. The browser check had stopped by then, so the
+"Deal done" line was not seen in Strategic mode; that part of the UI did not change. The only console error is the missing
+`favicon.ico`.
+
+![The mode selector](evidence/m7/step17-3-mode-selector.png)
+![The market during the negotiation](evidence/m7/step17-3-market-live.png)
+![The market once TechZone has won](evidence/m7/step17-3-market-won.png)
+
+**For the demo: the Latitude 5420 must be sold out.** In this run no shop changed its price because of a rival: with full
+stock, TechZone offers its cheap Latitude 5420 and Medina cannot follow. In 17.2 it was sold out, which is why competition
+was visible. Simulated with the demo shops, for every budget from 1000 to 2000 TND:
+
+| Stock | Min RAM | Standard | Isolated | Strategic | Competition changes the price? |
+|---|---|---|---|---|---|
+| full | 8 GB | 1003 | 960 | 960 | no |
+| full | 16 GB | 1254 | 1239 | 1239 | no |
+| **Latitude 5420 sold out** | **16 GB** (max 1500) | 1334 | 1318 | **1304** | **yes** |
+
+| Check | Result |
+|---|---|
+| Tests | negotiation-service 52, gateway 18, common 27: passed |
+| Eval gate | 9 scenarios, 627 negotiations, PASSED |
+| Web | type-check and production build pass |
+
+**Incident: the local stack overloaded the VM.** Running all services locally *next to* the cluster pushed the load above 25
+(41.9 at the worst moment) and the disk to 88-89 %. The first attempt, with the LLM on, ended with the working session
+stopping and several cluster system pods restarting (around 16:57); the second, with the LLM off, restarted three operators
+(Dapr, KEDA, Chaos Mesh). All pods are Running again. **Do not run the full local stack while the cluster is up.** The next
+tests should run on the cluster itself.
+
+### 17.4 Two replicas and the crash proof (Claude) ⏳ prepared, not deployed
+
+**What 17.4 is about.** This is the test behind the claim that Dapr is technically justified. The market and its 30 s firm
+offers live in one actor, in one pod. We kill that pod while an offer is active: Dapr must restart the actor in the other
+pod, with the **same price and the same deadline**, and the purchase must still end with one winner and one payment.
+
+| File | Change |
+|---|---|
+| `deploy/helm/agentbazaar/values.yaml` | negotiation-service: `replicas: 2`, so a second pod is ready to take the actor |
+| `chaos/kill-market-during-firm-offer.yaml` (new) | Chaos Mesh `pod-kill`, no grace period, on one named pod |
+| `chaos/kill-market-during-firm-offer.sh` (new) | finds the pod hosting the market, kills it just after a new offer, checks winner and payment |
+| `chaos/market_watch.py` (new) | asks the actor for the offer from the *other* pod and compares it before and after the kill |
+
+| Check | Result |
+|---|---|
+| `scripts/test-all.sh` | exit 0 (587 tests, mypy, eval gate, web type-check) |
+| Comparison logic, on made-up answers | same offer: pass; changed deadline: fail; lost offer: fail |
+| Helm template, PodChaos dry run on the cluster | 2 replicas rendered; experiment accepted |
+
+**Not proven yet:** the experiment has not run. The deployment waits for disk space: 86 % used, our limit is 80 %.
+

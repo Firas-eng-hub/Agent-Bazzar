@@ -24,6 +24,8 @@ export type Message = {
 
 export type Status = "BUYER_TURN" | "SELLER_TURN" | "AGREED" | "FAILED" | "BLOCKED";
 
+export type Mode = "standard" | "strategic";
+
 export type Session = {
   sessionId: string;
   listingId: string;
@@ -36,6 +38,7 @@ export type Session = {
   agreedPrice: Money | null;
   reason: string | null;
   intentId?: string | null;
+  mode?: Mode;
 };
 
 export type Mandate = {
@@ -71,6 +74,18 @@ export type Intent = {
   deal: Deal | null;
   escrowId: string | null;
   reason: string | null;
+  mode?: Mode;
+};
+
+/** Strategic mode: a shop's price, binding until expiresAt (epoch seconds). */
+export type FirmOffer = { sessionId: string; shopId: string; price: string; round: number; expiresAt: number };
+
+export type Market = {
+  marketId: string; // the intent id
+  status: "OPEN" | "WON" | "NO_DEAL";
+  offers: FirmOffer[]; // cheapest first
+  win: { sessionId: string; price: string; acceptedBy: "buyer" | "seller" } | null;
+  revision: number;
 };
 
 export type EscrowStep = "VERIFY" | "LOCK" | "RESERVE" | "SHIP" | "RELEASE";
@@ -91,7 +106,8 @@ export type Violation = { rule: string; detail: string };
 
 export type LiveEvent =
   | { topic: "negotiation.started" | "negotiation.agreed" | "negotiation.failed"; data: { session: Session } }
-  | { topic: "negotiation.message"; data: { sessionId: string; message: Message } }
+  | { topic: "negotiation.message"; data: { sessionId: string; message: Message; bestOther: Money | null } }
+  | { topic: `market.${string}`; data: { market: Market } }
   | {
       topic: "guardrail.violation";
       data: { sessionId: string; party: string; violations: Violation[]; text: string };

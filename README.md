@@ -8,11 +8,11 @@ Design: `../docs/ARCHITECTURE.md` · foundations and rules: `docs/`.
 
 | Service | Port | Dapr HTTP | Endpoints |
 |---------|------|-----------|-----------|
-| gateway | 8000 | 3500 | `POST /auth/login`, `GET /wallet`, `GET /shops`, `/listings`, `/agents`, `POST /intents` (drafts a mandate), `POST /intents/{id}/approve`, `GET /intents/{id}`, `/negotiations/{id}`, `/escrows/{id}` (all JWT), `WS /live?token=` |
+| gateway | 8000 | 3500 | `POST /auth/login`, `GET /wallet`, `GET /shops`, `/listings`, `/agents`, `POST /intents` (drafts a mandate), `POST /intents/{id}/approve` (optional `{"mode": "strategic"}`), `GET /intents/{id}`, `/negotiations/{id}`, `/escrows/{id}` (all JWT), `WS /live?token=` |
 | wallet-service | 8001 | 3501 | `POST /auth/verify`, `GET /wallets/{userId}`, `GET /users/{id}`, `POST /mandates`, `GET /mandates/{id}?user_id=`, `POST /mandates/{id}/approve` (signs, Ed25519 JWS), `GET /mandates/public-key`, `POST /escrow/lock` · `/release` · `/refund`, `GET /escrow/{id}` (escrow-service only) |
 | catalog-service | 8002 | 3502 | `GET /shops`, `/listings?category=&maxPrice=&q=`, `/listings/{id}`, `/agents?category=`, `GET /internal/pricing/{id}?shopId=` (seller agents), `POST /internal/reservations`, `/internal/reservations/{escrowId}/release` · `/confirm` |
 | guardrail-service | 8003 | 3503 | `POST /check` (mandate signature + limits + injection detector; publishes `guardrail.violation`), `POST /mandates/verify` (escrow's final check) |
-| negotiation-service | 8004 | 3504 | `POST /sessions`, `GET /sessions/{id}`; actor type `NegotiationSession` |
+| negotiation-service | 8004 | 3504 | `POST /sessions`, `GET /sessions/{id}`, `POST /markets`, `GET /markets/{id}`; actor types `NegotiationSession`, `StrategicMarket` |
 | buyer-agent | 8005 | 3505 | `POST /turn`, `GET /intents/{id}`; subscribes to `intent.created`, `negotiation.agreed/failed`; workflow `intent_workflow` |
 | escrow-service | 8006 | 3506 | `POST /escrows` (one per mandate), `GET /escrows/{id}`; workflow `escrow_workflow`; smtp binding → Mailpit |
 | seller-techzone / -medina / -premium | 8011–8013 | 3511–3513 | `POST /turn` (one image, shop + persona from env) |

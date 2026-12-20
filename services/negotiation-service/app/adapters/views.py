@@ -8,6 +8,7 @@ GET /sessions/{id} reads it without touching the actor.
 import logging
 
 from agentbazaar_common.dapr import DaprInvokeError, DaprInvoker
+from agentbazaar_common.market import MarketView
 from agentbazaar_common.session import SessionView
 from httpx import HTTPError
 
@@ -34,3 +35,26 @@ class SessionViews:
     async def get(self, session_id: str) -> SessionView | None:
         body = await self.dapr.get_state(self.store, self.key(session_id))
         return SessionView.model_validate(body) if body else None
+
+
+class MarketViews:
+    """The same for StrategicMarket: GET /markets/{id} never waits behind the actor."""
+
+    def __init__(self, dapr: DaprInvoker, store: str) -> None:
+        self.dapr, self.store = dapr, store
+
+    @staticmethod
+    def key(market_id: str) -> str:
+        return f"market-view-{market_id}"
+
+    async def put(self, view: MarketView) -> None:
+        try:
+            await self.dapr.save_state(
+                self.store, self.key(view.market_id), view.model_dump(mode="json")
+            )
+        except (DaprInvokeError, HTTPError) as e:
+            log.error("read model write failed for %s: %s", view.market_id, type(e).__name__)
+
+    async def get(self, market_id: str) -> MarketView | None:
+        body = await self.dapr.get_state(self.store, self.key(market_id))
+        return MarketView.model_validate(body) if body else None

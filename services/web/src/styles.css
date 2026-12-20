@@ -88,3 +88,23 @@ label { display: grid; gap: 4px; font-size: 0.9rem; }
 .violation q { font-family: ui-monospace, monospace; font-size: 0.8rem; color: var(--ink); }
 .deal { color: var(--ok); font-weight: 600; }
 .nodeal { color: var(--bad); }
+
+/* Strategic mode */
+.modes { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.modes legend { font-size: 0.9rem; padding: 0; margin-bottom: 4px; }
+.modes label { grid-template-columns: auto 1fr; gap: 8px; align-items: start; cursor: pointer; }
+.modes label > span { display: grid; }
+.modes input { width: auto; margin: 3px 0 0; accent-color: var(--accent); }
+.market h2 { margin: 0; font-variant-numeric: tabular-nums; }
+.market table { width: 100%; border-collapse: collapse; }
+.market th { text-align: left; font-size: 0.8rem; font-weight: 400; color: var(--muted); padding: 4px 0; }
+.market td { border-top: 1px solid var(--line); padding: 8px 0; }
+.market .num { text-align: right; font-variant-numeric: tabular-nums; }
+.market .best td { color: var(--accent); font-weight: 600; }
+.market .won td { color: var(--ok); font-weight: 600; }
+.market .out td, .market .waiting td { color: var(--muted); }
+.market p { margin: 0; }
+.knew { display: block; margin-top: 4px; color: var(--accent); }
+/* losing to another shop is the expected end for two shops out of three, not an error */
+.strategic.status-failed { border-top-color: var(--line); }
+.strategic.status-failed .badge, .strategic.status-failed .nodeal { color: var(--muted); font-weight: 400; }

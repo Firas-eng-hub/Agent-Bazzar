@@ -12,16 +12,18 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.adapters.actor import ActorDeps, NegotiationSession
-from app.adapters.actors_api import ActorUnavailable, SessionActors
+from app.adapters.actors_api import MARKET, SESSION, ActorCalls, ActorUnavailable
 from app.adapters.clients import AgentClient, EventPublisher, GuardrailClient
-from app.adapters.views import SessionViews
+from app.adapters.market_actor import MarketDeps, StrategicMarket
+from app.adapters.market_client import MarketClient
+from app.adapters.views import MarketViews, SessionViews
 from app.api.routes import router
 from app.config import Settings
 from app.domain.engine import Engine
 
 
 async def _actor_unavailable(_: Request, exc: Exception) -> JSONResponse:
-    return JSONResponse({"detail": "session actor unavailable"}, status_code=503)
+    return JSONResponse({"detail": "actor unavailable"}, status_code=503)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -33,23 +35,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Agent turns include an LLM call: give them most of the turn timeout.
         agents_dapr = DaprInvoker(timeout=cfg.turn_timeout_seconds * 0.8)
         dapr = DaprInvoker()
+        markets = ActorCalls(MARKET)
+        events = EventPublisher(dapr, cfg.pubsub_name)
         engine = Engine(
             AgentClient(agents_dapr),
             GuardrailClient(dapr, cfg.guardrail_app_id),
             cfg.turn_timeout_seconds,
+            MarketClient(markets),
         )
         NegotiationSession.deps = ActorDeps(
             engine,
-            EventPublisher(dapr, cfg.pubsub_name),
+            events,
             SessionViews(dapr, cfg.statestore_name),
             timedelta(seconds=cfg.retry_period_seconds),
         )
+        StrategicMarket.deps = MarketDeps(
+            events, MarketViews(dapr, cfg.statestore_name), cfg.offer_validity_seconds
+        )
         ActorRuntime.set_actor_config(ActorRuntimeConfig(actor_idle_timeout=timedelta(minutes=15)))
         await actor.register_actor(NegotiationSession)
-        app.state.sessions = SessionActors()
+        await actor.register_actor(StrategicMarket)
+        app.state.sessions, app.state.markets = ActorCalls(SESSION), markets
         app.state.views = NegotiationSession.deps.views
+        app.state.market_views = StrategicMarket.deps.views
         yield
         await app.state.sessions.aclose()
+        await markets.aclose()
         await dapr.aclose()
         await agents_dapr.aclose()
 

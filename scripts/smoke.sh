@@ -3,12 +3,14 @@
 # approve its mandate, let the buyer agent negotiate with every matching shop in parallel,
 # then follow the escrow saga to its end.
 #   scripts/smoke.sh [maxAmount] [minRamGb]     e.g. scripts/smoke.sh 1500 16
+#   SMOKE_MODE=strategic scripts/smoke.sh 1500 16   (the shops compete in one market, ADR 0009)
 #   SMOKE_EMAIL=buyer2@agentbazaar.local scripts/smoke.sh   (second demo buyer, 2000 TND)
 set -euo pipefail
 GW=${GATEWAY_URL:-http://localhost:8000}
 MAX=${1:-1500}
 RAM=${2:-16}
 PASSWORD=${SEED_USER_PASSWORD:-demo1234}
+MODE=${SMOKE_MODE:-standard}
 EMAIL=${SMOKE_EMAIL:-buyer@agentbazaar.local}
 
 TOKEN=$(curl -sf -X POST "$GW/auth/login" -H 'content-type: application/json' \
@@ -21,8 +23,9 @@ DRAFT=$(curl -sf -X POST "$GW/intents" -H "$AUTH" -H 'content-type: application/
   -d "{\"category\":\"laptops\",\"maxAmount\":\"$MAX\",\"minRamGb\":$RAM}")
 IID=$(echo "$DRAFT" | jq -r .mandate.intentId)
 echo "intent $IID: mandate $(echo "$DRAFT" | jq -c '.mandate | {maxAmount, category, constraints, status: "'"$(echo "$DRAFT" | jq -r .status)"'"}')"
-curl -sf -X POST "$GW/intents/$IID/approve" -H "$AUTH" >/dev/null
-echo "approved (mandate signed); buyer agent starting"
+curl -sf -X POST "$GW/intents/$IID/approve" -H "$AUTH" -H 'content-type: application/json' \
+  -d "{\"mode\":\"$MODE\"}" >/dev/null
+echo "approved (mandate signed, $MODE mode); buyer agent starting"
 
 STATUS=""
 for _ in $(seq 1 240); do

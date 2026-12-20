@@ -108,6 +108,7 @@ services:
     image: guardrail-service
   negotiation-service:
     image: negotiation-service
+    replicas: 2                  # step 17.4: the StrategicMarket actor must move before a 30 s firm offer expires
   buyer-agent:
     image: buyer-agent
     size: agent

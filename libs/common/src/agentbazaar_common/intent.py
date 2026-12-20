@@ -6,6 +6,7 @@ from pydantic import Field
 
 from agentbazaar_common.base import CamelModel, Money
 from agentbazaar_common.mandate import SignedMandate
+from agentbazaar_common.session import NegotiationMode
 
 
 class IntentStart(CamelModel):
@@ -14,6 +15,7 @@ class IntentStart(CamelModel):
     intent_id: str
     buyer_id: str
     signed: SignedMandate
+    mode: NegotiationMode = NegotiationMode.STANDARD
 
 
 class IntentStatus(StrEnum):
@@ -58,4 +60,5 @@ class IntentView(CamelModel):
     session_ids: list[str] = []
     deal: Deal | None = None
     escrow_id: str | None = None
+    mode: NegotiationMode = NegotiationMode.STANDARD
     reason: str | None = None

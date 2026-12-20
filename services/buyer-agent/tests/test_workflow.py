@@ -140,3 +140,20 @@ def test_lost_event_is_caught_by_polling(monkeypatch: pytest.MonkeyPatch) -> Non
     out = run(ctx, START, monkeypatch)
     assert "intent_poll_sessions" in [n for n, _ in ctx.calls]
     assert out["status"] == "DECIDED"
+
+
+def test_strategic_mode_opens_the_market_before_the_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = view().model_copy(
+        update={"session_id": "neg-1-techzone", "status": SessionStatus.FAILED}
+    )
+    ctx = FakeCtx(
+        {"intent_find_offers": [OFFER]},
+        {"session-ended-neg-1-techzone": failed.model_dump(mode="json")},
+    )
+    out = run(ctx, START | {"mode": "strategic"}, monkeypatch)
+    assert [n for n, _ in ctx.calls][1:3] == ["intent_open_market", "intent_open_session"]
+    assert ctx.calls[1][1]["marketId"] == "int-1"
+    assert ctx.calls[1][1]["sessions"] == {"neg-1-techzone": "techzone"}
+    assert out["mode"] == "strategic"
