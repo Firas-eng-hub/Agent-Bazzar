@@ -4296,5 +4296,6 @@ restarted the actor in the other pod, without any recovery code in the service f
 blocked, so the Latitude 5420 stock was left as it was. Redis and the Dapr control plane were not killed, and they run as
 single copies. The interrupted call measures the actor's move, not a whole negotiation turn.
 
-**Next:** film the new part and write the report chapter. Before filming: TechZone `MALICIOUS` back to `"false"` and the
-Latitude 5420 sold out.
+**Afterwards:** TechZone `MALICIOUS` set back to `"false"`, so all three shops can compete again.
+
+**Next:** film the new part and write the report chapter. Before filming: the Latitude 5420 must be sold out.
