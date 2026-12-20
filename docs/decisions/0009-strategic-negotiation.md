@@ -1,6 +1,6 @@
 # ADR 0009: Add a Strategic negotiation mode with one market actor per purchase
 
-- **Status:** accepted (2026-12-20); actor and UI built and tested locally, deployment to do
+- **Status:** accepted (2026-12-20); built and deployed with two negotiation-service replicas
 - **Date:** 2026-12-20
 - **Changes:** ARCHITECTURE §5; design in [strategic-negotiation.md](../strategic-negotiation.md)
 

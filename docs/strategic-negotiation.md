@@ -1,7 +1,7 @@
 # Strategic Negotiation: design, reasons and proof
 
 - **Status:** architecture approved 2026-12-20. **Steps 1-7 built and tested locally on real Dapr** (progress.md,
-  steps 17.1 to 17.3); steps 8-10 to do. Not deployed yet. Decision record: [ADR 0009](decisions/0009-strategic-negotiation.md).
+  steps 17.1 to 17.3); **steps 8-9 done on the cluster** (step 17.4: deployed, crash proof passed); step 10 to do. Decision record: [ADR 0009](decisions/0009-strategic-negotiation.md).
 - **Name in the UI:** *Strategic negotiation*, next to *Standard negotiation* (today's behaviour, still the default).
 - **Name in the report:** **« Négociation stratégique : la théorie des jeux portée par Dapr »** (see [Report](#report)).
 - "Game theory" is the method we explain in the report. It is not a label in the UI or the code.
@@ -94,11 +94,11 @@ Example numbers; the user's limit is 1400 TND.
 | 5 ✅ | `StrategicMarket` actor, events and workflow link | `negotiation-service`, `buyer-agent` | connects the rules to Dapr | a local purchase ends with one winner and one escrow |
 | 6 ✅ | No bluffing: agents receive the best other offer from the market and never claim one themselves | `negotiation-service` (planned in `guardrail-service`, not needed there) | nobody can invent a competing offer | an agent only sees offers the market holds (test) |
 | 7 ✅ | Mode selector, best-offer banner, status per shop | `services/web` | makes the strategy visible | both modes work in the browser |
-| 8 | **Two replicas of `negotiation-service`** | Helm `values.yaml` | see the warning below | a killed pod's actors move to the other pod |
-| 9 | Chaos experiment and evidence | `chaos/`, `docs/progress.md` | the proof in section 6 | all checks pass, recorded |
+| 8 ✅ | **Two replicas of `negotiation-service`** | Helm `values.yaml` | see the warning below | a killed pod's actors move to the other pod |
+| 9 ✅ | Chaos experiment and evidence | `chaos/`, `docs/progress.md` | the proof in section 6 | all checks pass, recorded |
 | 10 | Film the new part and write the report chapter | `demo-video/`, `report/` | presents the result | video and PDF rebuilt |
 
-**Warning: one replica is not enough.** `negotiation-service` runs one pod today. When we killed the only buyer pod, its
+**Warning: one replica is not enough.** `negotiation-service` ran one pod until step 17.4. When we killed the only buyer pod, its
 replacement took 55.6 s to be ready (ADR 0007). A 30-second offer would expire before a similar restart finished. With
 two replicas the actor can move to the pod that is still running; how long that takes must be measured in step 9. If
 30 seconds proves too short, we change the validity and record why.
@@ -129,7 +129,7 @@ competition. The cost is a slower decision. These are simulations on our seeded 
 to a tougher buyer.
 
 ### Proof B: Dapr keeps the commitment through a crash
-Planned script: `chaos/kill-market-during-firm-offer.sh`.
+Script: `chaos/kill-market-during-firm-offer.sh`. Passed on the cluster on 2026-12-20 (progress.md, step 17.4).
 
 1. Start a Strategic purchase and wait for a firm offer.
 2. Save the market state: best price, shop, deadline.

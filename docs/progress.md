@@ -4245,7 +4245,7 @@ stopping and several cluster system pods restarting (around 16:57); the second, 
 (Dapr, KEDA, Chaos Mesh). All pods are Running again. **Do not run the full local stack while the cluster is up.** The next
 tests should run on the cluster itself.
 
-### 17.4 Two replicas and the crash proof (Claude) ⏳ prepared, not deployed
+### 17.4 Two replicas and the crash proof (Claude) ✅
 
 **What 17.4 is about.** This is the test behind the claim that Dapr is technically justified. The market and its 30 s firm
 offers live in one actor, in one pod. We kill that pod while an offer is active: Dapr must restart the actor in the other
@@ -4264,5 +4264,37 @@ pod, with the **same price and the same deadline**, and the purchase must still 
 | Comparison logic, on made-up answers | same offer: pass; changed deadline: fail; lost offer: fail |
 | Helm template, PodChaos dry run on the cluster | 2 replicas rendered; experiment accepted |
 
-**Not proven yet:** the experiment has not run. The deployment waits for disk space: 86 % used, our limit is 80 %.
+**Deployment.** The disk was first cleaned by the student from 86 % to 80 %. Then push `85bf0ad`: all CI jobs passed, Argo CD rolled out
+`sha-85bf0ad`, 11/11 services ready about 8 minutes later. The disk peaked at 84 % and the load at 55.
 
+**The experiment**, on the cluster with the real LLM (`GATEWAY_URL=http://localhost/api chaos/kill-market-during-firm-offer.sh`):
+```
+18:02:19.2 market int-9bf624295355 is hosted by ...-b2rb4; watching it from ...-mrh5g
+18:03:01.6 ...-b2rb4 is gone (SIGKILL) while the offer of medina is active
+before the kill  1301 TND  round 2  valid until 18:03:25.3
+first answer     0.7 s after the kill (0 failed calls)
+interrupted call answered after 2.25 s
+after the kill   1301 TND  round 2  valid until 18:03:25.3
+SAME price and SAME deadline
+medina => AGREED 1301   premium => FAILED (rejected by buyer)   techzone => BLOCKED (prompt_injection)
+escrow COMPLETED, balance 3997 -> 2696 TND
+negotiations that ended AGREED: 1      lock transfers: 1
+```
+
+| What we wanted to know | Result |
+|---|---|
+| Does the offer survive? | yes: same price, same round |
+| Does the 30 s deadline restart? | no: still 18:03:25.3 |
+| How long was the market silent? | one call took 2.25 s instead of about 0.1 s; none of the 229 calls failed |
+| Who answered after the kill? | the surviving pod `mrh5g`, which also closed the market: `WON` |
+| Was anything done twice? | no: one agreement, one payment lock, 1301 TND paid |
+
+**What it proves.** The market's memory and its deadlines are not tied to a pod. Dapr kept them in the state store and
+restarted the actor in the other pod, without any recovery code in the service for this move.
+
+**Limits.** One run. It does not show competition: TechZone is still the malicious seller (`MALICIOUS=true`) and was
+blocked, so the Latitude 5420 stock was left as it was. Redis and the Dapr control plane were not killed, and they run as
+single copies. The interrupted call measures the actor's move, not a whole negotiation turn.
+
+**Next:** film the new part and write the report chapter. Before filming: TechZone `MALICIOUS` back to `"false"` and the
+Latitude 5420 sold out.

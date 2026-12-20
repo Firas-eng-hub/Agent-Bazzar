@@ -54,6 +54,9 @@ def report(path: str, killed: float) -> int:
     delay = after[0]["answered"] - killed
     print(f"before the kill  {describe(old)}")
     print(f"first answer     {delay:.1f} s after the kill ({errors} failed calls)")
+    caught = [r["answered"] - r["asked"] for r in rows if r["asked"] <= killed <= r["answered"]]
+    if caught:
+        print(f"interrupted call answered after {caught[0]:.2f} s")
     if new is None:
         gone = after[0]["answered"] >= old["expiresAt"] or after[0]["status"] != "OPEN"
         print("after the kill   no offer:", "expired or market closed" if gone else "LOST")
