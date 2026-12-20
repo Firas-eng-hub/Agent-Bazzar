@@ -51,6 +51,7 @@ Argo CD's app page and history show each commit's author name and e-mail: it is 
 | The intent ends NO_DEAL with "turn timed out" | a buyer pod was killed with only 1 replica Ready | wait for both buyer pods Ready (`demo-reset.sh` state) before scene 3 |
 | Escrow FAILED at LOCK: insufficient funds | wallet not reset | `scripts/demo-reset.sh` |
 | No laptop matches / stock 0 | stock not reset | `scripts/demo-reset.sh` |
+| A negotiation card looks frozen | the card does not scroll to its newest message | scroll inside the card |
 | Chat messages look like templates | Groq rate limit | wait a few minutes; the demo still works |
 | "Wrong email or password" on the first login after a long idle time | the gateway got a 502 from a cold backend; the UI shows any login error this way | log in again |
 | Every session ends "turn timed out", no deal | the VM was paused or overloaded (turn timers kept running) | wait until `uptime` load is low, `scripts/demo-reset.sh`, start again |
