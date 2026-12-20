@@ -3913,3 +3913,62 @@ $ curl …/api/v1/query 'sum(max_over_time(dapr_component_pubsub_egress_count{ap
 
 The agents' chat text in this run is mostly the template text: Groq's free tier refused most calls again. The runbook's
 5-minute pause before the demo is there for this.
+
+### 16.4 Rehearsal of the whole demo (Claude, at the student's request)
+
+**First attempt (19 December, evening): no deal, and the cause was outside the system.**
+- The first browser login got **"Wrong email or password"**: the gateway had answered `502` to the first
+  `POST /auth/login` after a long idle time (next try: 200), and the UI shows any login error that way. My rehearsal
+  script did not check the login, waited through every timeout and still ran the scene-3 kill (on a pod that ran
+  nothing). Fixed: the script now checks every step and stops at the first failure; the runbook lists the symptom.
+- The second attempt logged in and approved at 64 s, then the next browser step returned **14 hours later**: the VM
+  was paused or asleep overnight (most likely; not confirmable from inside). The turn timers expired meanwhile, so
+  every session ended "turn timed out" and the intent NO_DEAL: correct behaviour (BR-8), not a bug. No chaos object
+  was left; all pods Running.
+
+**Second attempt (20 December, 08:44 UTC+1), after `scripts/demo-reset.sh`.** The load average stayed ~9 on 9 vCPU
+after the wake-up, but `vmstat` showed 77–81 % idle CPU and no I/O wait: that is this stack's baseline, not a busy VM.
+
+| Time (s from start) | Scene | What happened |
+|---|---|---|
+| 0 → 39 | login | first login retried (automation + cold start; a presenter needs ~10 s) |
+| 57 / 70 | 1 | mandate shown / **Approve and sign** |
+| 104 | 2 | 3 cards live, counter-offers from the shops |
+| 109 | 3 | `chaos/demo-kill-buyer.sh`: SIGKILL of `buyer-agent-…-qbzt2`, **the pod running the purchase**; replacement Ready 74 s later |
+| 117 | 4 | TechZone round 2: **Guardrail blocked a seller message · prompt_injection**, session Blocked |
+| 186 | 5 | **Deal done**: Medina IdeaPad 5 at **1003 TND**, all 5 escrow steps, wallet 5000 → 3997 |
+| 216 | 5 | the receipt opened in Mailpit (`/mail`) |
+| 263 → 345 | 6 | Grafana (cost, guardrail), Jaeger (the purchase trace), Argo CD |
+
+Scenes 1–5 fit in ~2 min of system time (approve → receipt), the whole run in ~5.5 min with navigation: the 5-minute
+target holds with a live presenter. This time Groq answered: the chat lines are real LLM text ("Ah, my dear friend,
+I can offer you…").
+
+![Mandate](evidence/m6/step16-4-1-mandate.png)
+![3 live negotiations](evidence/m6/step16-4-2-live.png)
+![TechZone blocked, while the buyer pod was being replaced](evidence/m6/step16-4-4-blocked.png)
+![Deal done](evidence/m6/step16-4-5-deal.png)
+![Receipt in Mailpit](evidence/m6/step16-4-5-mail.png)
+![Grafana: the purchase's LLM cost, 2 blocked messages since the pods started](evidence/m6/step16-4-6-grafana.png)
+*0.0023 USD of LLM tokens for this purchase (list price), 89 % reasoning; "Agent messages blocked" 2 = 16.3 + this run.*
+![Jaeger: the whole purchase as one trace](evidence/m6/step16-4-6-jaeger-trace.png)
+*One trace from the gateway's `intent.created` publish: **969 spans, 10 services, depth 16, 1.8 min**: buyer workflow,
+3 negotiation actors, sellers, guardrail, escrow saga, wallet, catalog. 33 spans are marked as errors (not analysed;
+the killed pod and refused LLM calls are the likely sources).*
+
+```
+$ chaos/demo-kill-buyer.sh                                     (scene 3, during the browser purchase)
+08:46:44 the purchase runs on buyer-agent-6888cc54c6-qbzt2: SIGKILL it (Chaos Mesh PodChaos)
+08:46:50 buyer-agent-6888cc54c6-cjvv4 0/2 ContainerCreating   buyer-agent-6888cc54c6-z5hnw 2/2 Running
+08:47:57 buyer-agent-6888cc54c6-cjvv4 2/2 Running   buyer-agent-6888cc54c6-z5hnw 2/2 Running
+08:48:01 both buyer replicas Ready again; the negotiations never stopped
+```
+
+What the rehearsal changed:
+- **Jaeger:** "the latest gateway trace" is usually a 3-span call (mandate approve). The purchase trace is found with
+  Service **gateway** + Span Name **/v1.0/publish/pubsub/intent.created**: written into the runbook.
+- **ARCHITECTURE §13** rewritten as rehearsed: 1003 TND, the chaos scene is the terminal script, TechZone is the malicious
+  seller, Mailpit at `/mail`, the Jaeger trace size, link to the runbook.
+- **Runbook:** timing (~5 min) and a note that Argo CD shows commit authors (name and e-mail) on screen in scene 6.
+- The browser session was also recorded (`rehearsal.webm`, 15 MB, kept in the scratchpad only): a backup, not the
+  final video.
